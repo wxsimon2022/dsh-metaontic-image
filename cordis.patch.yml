@@ -1,0 +1,5 @@
+- insert:
+    - id: dsh-metaontic-image
+      name: dsh-metaontic-image
+      config:
+        provider: google
