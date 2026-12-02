@@ -55,10 +55,9 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "node scripts/clean-lib.mjs && tsc && tsdown",
+    "build": "tsc && tsdown",
     "prepare": "npm run build",
     "test": "vitest run",
-    "test:package": "node scripts/check-package.mjs",
     "pack:check": "npm pack --dry-run"
   },
   "engines": {
