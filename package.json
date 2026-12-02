@@ -1,6 +1,6 @@
 {
   "name": "dsh-metaontic-image",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "MetaOntic Image adds image generation and editing to DeepSeek Harness with cloud providers and local ComfyUI.",
   "type": "module",
   "repository": {
@@ -29,6 +29,8 @@
     "lib/client.js",
     "lib/types/**/*.d.ts",
     "skills/**/*.md",
+    "locale/en.json",
+    "locale/plugin-detail.md",
     "cordis.patch.yml",
     "LICENSE"
   ],

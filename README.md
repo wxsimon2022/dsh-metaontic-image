@@ -25,14 +25,16 @@ dsh plugin --profile desktop add dsh-metaontic-image
 
 安装后重启 DSH。打开左侧「插件」，选择 `dsh-metaontic-image`，在插件页面配置图片提供商。
 
+保存设置后，可以在对话中输入「生成一张戴墨镜的赛博朋克猫图片」测试出图。需要频繁切换模型或打开图像工作台时，可以在插件设置中开启对话输入栏的模型胶囊和工作台按钮。
+
 ## 配置
 
 默认提供两个可用驱动：
 
-- `MetaonticAI`：OpenAI 兼容中转站，默认地址为 `https://ai.bileego.com/v1`，填入 API Key 即可使用。
-- `Seedream`：火山 Ark，选择模型后填入 Ark API Key。`1K`、`1.5K`、`2K` 可用；透明背景能力取决于具体模型。
+- `MetaonticAI`：OpenAI 兼容中转站，默认地址为 `https://ai.bileego.com/v1`。注册后获取 API Key，填入插件设置即可使用。[注册 MetaonticAI](https://ai.bileego.com/sign-up?aff=VzYr)
+- `Seedream`：火山方舟，选择 Seedream 5.0 Pro 或 5.5 并填入 API 密钥。两款模型均支持 `1K`、`1.5K`、`2K`，其中 5.5 支持文生图输出透明背景。
 
-本地 ComfyUI 需要在设置中填写服务地址，并导入 API 格式的工作流 JSON，工作流中需包含 `{{prompt}}` 占位符。
+本地 ComfyUI 需要填写 DSH Host 可访问的服务地址，并导入 API 格式的工作流 JSON。在提示词输入中使用 `{{prompt}}`，可用 `{{seed}}`、`{{width}}`、`{{height}}` 接收种子和尺寸。图生图工作流在 LoadImage 节点的 `image` 输入中使用 `{{image}}`。可导入多个工作流，在设置中指定默认工作流，也可在对话调用时按名称选择。
 
 提供商密钥通过 DSH 的写凭据服务保存。浏览器只能检查密钥是否已配置，不能读回明文；配置文件只保存凭据引用。
 

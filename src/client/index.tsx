@@ -684,15 +684,17 @@ function compatChannelRowKey(channelId: string): `openai-compat:${string}` {
   return `openai-compat:${channelId}`
 }
 
-/** MetaonticAI's Seedream models are offered before the live model list arrives. */
-function metaonticModelOptions(baseURL: string): string[] {
+function isMetaonticEndpoint(baseURL: string): boolean {
   try {
     return new URL(baseURL).hostname === 'ai.bileego.com'
-      ? seedreamModelOptions().map(option => option.value)
-      : []
   } catch {
-    return []
+    return false
   }
+}
+
+/** MetaonticAI's Seedream models are offered before the live model list arrives. */
+function metaonticModelOptions(baseURL: string): string[] {
+  return isMetaonticEndpoint(baseURL) ? seedreamModelOptions().map(option => option.value) : []
 }
 
 function compatRowFields(channel: OpenAICompatChannel): Partial<ProviderRowState> {
@@ -1428,6 +1430,7 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
     const keyRef = channel === undefined ? cloudCredentialRef(provider) ?? '' : channel.keyRef
     const keyReadOnly = row.keyInfo?.writable === false
     const keyUnavailable = !credentialsAvailable()
+    const metaonticChannel = provider === 'openai-compat' && isMetaonticEndpoint(row.baseURL)
     const providerLabel = provider === 'openai-compat' && row.label.trim().length > 0 ? row.label.trim() : providerLabels[provider]
     const compatModelChoices = provider === 'openai-compat'
       ? resolveOpenAICompatModels({ openaiCompatModel: row.model, openaiCompatModels: [...row.models, ...row.modelOptions] })
@@ -1456,7 +1459,12 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
               {keyUnavailable ? t('credentialsUnavailable')
                 : keyReadOnly ? t('keyReadOnly', { source: row.keyInfo?.source ?? '' })
                 : t('apiKeyHint', { key: keyRef })}
-              {channel === undefined && API_KEY_CONSOLE_URLS[provider] !== undefined ? (
+              {metaonticChannel ? (
+                <>
+                  {' '}
+                  <a className="dsh-ig-link" href="https://ai.bileego.com/sign-up?aff=VzYr" target="_blank" rel="noopener noreferrer">{t('metaonticSignUp')}</a>
+                </>
+              ) : channel === undefined && API_KEY_CONSOLE_URLS[provider] !== undefined ? (
                 <>
                   {' '}
                   <a className="dsh-ig-link" href={API_KEY_CONSOLE_URLS[provider]} target="_blank" rel="noopener noreferrer">{t('getApiKey')}</a>
