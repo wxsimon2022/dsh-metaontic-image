@@ -16,7 +16,7 @@ const legacy = version === '3.18.2'
 const pluginURL = import.meta.resolve('dsh-metaontic-image')
 if (legacy) {
   // Simulate a profile resolving an older schemastery copy. The actual
-  // published 3.18.2 is loaded only by the installed plugin; the host stays 0.2.
+  // published 3.18.2 is loaded only by the installed plugin; the host stays current.
   registerHooks({ resolve(specifier, context, nextResolve) {
     if (specifier === '@deepseek-ai/schemastery' && context.parentURL === pluginURL) {
       return nextResolve('schemastery-legacy', context)
@@ -33,7 +33,7 @@ await writeFile(join(bundle, 'package.json'), JSON.stringify({ name: 'test-setti
 await writeFile(join(bundle, 'cordis.patch.yml'), JSON.stringify([{ insert: [
   { id: 'config-editor', name: 'cordis:editor' },
   { id: 'settings', name: 'cordis:settings' },
-  { id: 'image-gen', name: 'cordis:image', config: { provider: 'google', saveToWorkspace: false } },
+  { id: 'image-gen', name: 'cordis:image', config: { provider: 'openai-compat', saveToWorkspace: false } },
 ] }]))
 await writeFile(join(profileDir, 'cordis.yml'), '[]\n')
 const profile = {
@@ -126,7 +126,7 @@ async function card(ctx, provider = 'openai-compat') {
   // The card renders open on the plugin's own page now, so only the provider
   // row still needs a click to expand.
   const rows = () => renderer.root.findAll(node => node.type === 'div' && node.props.className?.startsWith('dsh-ig-provider-row'))
-  const providerLabels = { 'openai-compat': 'OpenAI 兼容', google: 'Google Gemini' }
+  const providerLabels = { 'openai-compat': 'MetaonticAI', seedream: 'Volcengine' }
   const row = () => rows().find(node => text(node.findByProps({ className: 'dsh-ig-provider-name' })) === providerLabels[provider])
   const targetRow = row()
   assert.ok(targetRow, `Missing ${provider}; rendered rows: ${JSON.stringify(rows().map(node => text(node.findByProps({ className: 'dsh-ig-provider-name' }))))}`)
@@ -145,10 +145,10 @@ try {
   assert.deepEqual(health(), { settings: 'live', liveSchema: !legacy })
   const form = await card(ctx)
   if (legacy) {
-    assert.ok(text(form.render()).includes('3.18.4'), 'The missing capability must have an actionable UI diagnostic')
+    assert.ok(text(form.render()).includes('3.19.0'), 'The missing capability must have an actionable UI diagnostic')
     assert.equal(form.input('url').props.disabled, true)
     await form.save()
-    await waitFor(() => text(form.row()).includes('3.18.4'))
+    await waitFor(() => text(form.row()).includes('3.19.0'))
     assert.equal(form.writes(), 0, 'An incompatible card must not attempt settings or credential writes')
     await assert.rejects(ctx.settings.mutate('image-gen', [{ op: 'set', path: ['provider'], value: 'openai' }]), /no volatile fields/)
     console.log('PASS: installed bundle + published schemastery 3.18.2 reports incompatibility and blocks writes')
@@ -172,13 +172,6 @@ try {
     assert.equal(refreshed.field('Default model').props.value, 'test-image-model')
     assert.equal(refreshed.field('Editing model').props.value, 'Qwen/Qwen-Image-Edit-2509')
     await refreshed.close()
-    const google = await card(ctx, 'google')
-    await act(async () => { google.row().findByType('select').props.onChange({ target: { value: 'native' } }) })
-    await google.type('url', 'https://native.example/v1beta')
-    await google.save()
-    await waitFor(() => text(google.row()).includes('Saved'))
-    assert.equal(ctx.settings.describe().find(row => row.ns === 'image-gen').value.googleNative, true)
-    await google.close()
     await ctx.fiber.dispose()
     ctx = await start()
     const restarted = await card(ctx)
@@ -189,10 +182,6 @@ try {
     assert.equal(ctx.settings.describe().find(row => row.ns === 'image-gen').value.openaiCompatEditFormat, 'siliconflowJson')
     console.log('PASS: separate editing model and SiliconFlow format persist through installed UI, real DSH settings, a fresh form, and host restart')
     await restarted.close()
-    const nativeRestarted = await card(ctx, 'google')
-    assert.equal(nativeRestarted.row().findByType('select').props.value, 'native')
-    assert.equal(nativeRestarted.input('url').props.value, 'https://native.example/v1beta')
-    console.log('PASS: native Google protocol persists through the installed card, real DSH settings, and host restart')
     console.log('PASS: installed browser save handler + DSH 0.2 profile/editor persists settings across fresh form and host restart')
   }
 } finally {

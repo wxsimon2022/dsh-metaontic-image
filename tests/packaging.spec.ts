@@ -3,6 +3,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
+import { IMAGE_GENERATION_ENTRY_ID } from '../src/shared.js'
+
 /**
  * Packaging invariants for the published tarball.
  *
@@ -33,6 +35,19 @@ function hostSources(dir: string): string[] {
 }
 
 describe('package manifest', () => {
+  it('targets the DSH desktop runtime while keeping the Web client platform', () => {
+    expect(pkg.engines.dsh).toBe('>=0.2.2-rc.5 <0.3.0')
+    expect(pkg.dsh.client.platform).toBe('web')
+    expect(pkg.dsh.client.inject).toEqual(expect.arrayContaining([
+      '@deepseek-ai/dsh-api-remotes',
+      '@deepseek-ai/dsh-client-ui-plugin-manager',
+      '@deepseek-ai/dsh-client-ui-settings',
+      '@deepseek-ai/dsh-client-ui-settings-plugins',
+      '@deepseek-ai/dsh-client-ui-sidebar-right',
+      '@deepseek-ai/dsh-client-ui-tool',
+    ]))
+  })
+
   it('keeps the client-bundled libraries out of runtime dependencies', () => {
     for (const name of BUNDLED_ONLY) {
       expect(pkg.dependencies ?? {}, `'${name}' is inlined into lib/client.js and must not ship as a runtime dependency`).not.toHaveProperty(name)
@@ -42,6 +57,12 @@ describe('package manifest', () => {
 
   it('does not publish the client source map', () => {
     expect(pkg.files).not.toContain('lib/client.js.map')
+  })
+
+  it('binds browser settings to the entry id inserted by its bundle patch', () => {
+    const patch = readFileSync(join(root, 'cordis.patch.yml'), 'utf8')
+    expect(IMAGE_GENERATION_ENTRY_ID).toBe(pkg.name)
+    expect(patch).toContain(`- id: ${pkg.name}`)
   })
 })
 

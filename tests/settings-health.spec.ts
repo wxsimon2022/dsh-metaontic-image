@@ -42,7 +42,7 @@ describe('host settings compatibility', () => {
       for (const field of fields) delete field.meta.volatile
       const host = harness({ describe: vi.fn(), mutate: vi.fn() })
       expect(host.read()).toEqual({ settings: 'live', liveSchema: false })
-      expect(host.warn).toHaveBeenCalledWith(expect.stringContaining('@deepseek-ai/schemastery >=3.18.4 <4'))
+      expect(host.warn).toHaveBeenCalledWith(expect.stringContaining('@deepseek-ai/schemastery >=3.19.0 <4'))
     } finally {
       fields.forEach((field, index) => { field.meta.volatile = previous[index] })
     }

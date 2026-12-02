@@ -32,7 +32,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
-import { GIF_FRAME_COUNT_MIN, GIF_FRAME_COUNT_MAX, GIF_FRAME_DURATION_MS_MIN, GIF_FRAME_DURATION_MS_MAX, DELETE_ROUTE, SAVE_WORKSPACE_ROUTE, STUDIO_ROUTE, thumbUrlFor, isSubscriptionProvider, studioWatermarkCapability, studioModelForMode, studioModelOptionsForMode, studioTargetKey, type CloudImageProvider, type StudioConfigResponse, type StudioGenerateResponse, type StudioGeneratedItem, type StudioProvider, type StudioProviderProfile, type StudioReference, type StudioWatermark } from '../shared.js'
+import { GIF_FRAME_COUNT_MIN, GIF_FRAME_COUNT_MAX, GIF_FRAME_DURATION_MS_MIN, GIF_FRAME_DURATION_MS_MAX, DELETE_ROUTE, SAVE_WORKSPACE_ROUTE, STUDIO_ROUTE, thumbUrlFor, isSelectableImageProvider, isSubscriptionProvider, studioWatermarkCapability, studioModelForMode, studioModelOptionsForMode, studioTargetKey, type CloudImageProvider, type StudioConfigResponse, type StudioGenerateResponse, type StudioGeneratedItem, type StudioProvider, type StudioProviderProfile, type StudioReference, type StudioWatermark } from '../shared.js'
 import { deleteGalleryItem, getGalleryItems, subscribeGallery, toggleFavoriteGalleryItem, type GalleryItem, saveFavoritePrompt, getFavoritePrompts, deleteFavoritePrompt, subscribeFavorites, addFavoriteFolder, getFavoriteFolders, deleteFavoriteFolder, moveFavoritePrompt, updateFavoritePrompt, type FavoritePrompt, type FavoriteFolder } from './gallery-store.js'
 import { persistGalleryRecord } from './gallery-media.js'
 import { imageVersionKey } from './image-result-node.js'
@@ -426,9 +426,13 @@ export const StudioView: FC<{
     }
     try {
       const response = await fetch(STUDIO_ROUTE, { signal: signal ?? null, credentials: 'same-origin' })
-      const payload = await readStudioBody(response)
+      const responseBody = await readStudioBody(response)
       if (signal?.aborted) return
-      if (!response.ok || !('providers' in payload)) throw new Error('error' in payload && payload.error ? payload.error : 'Studio unavailable')
+      if (!response.ok || !('providers' in responseBody)) throw new Error('error' in responseBody && responseBody.error ? responseBody.error : 'Studio unavailable')
+      const providers = responseBody.providers.filter(profile => isSelectableImageProvider(profile.provider)
+        && (profile.provider !== 'openai-compat' || profile.channel === 'default'))
+        .map(profile => ({ ...profile, label: profile.provider === 'openai-compat' ? 'MetaonticAI' : '火山引擎' }))
+      const payload = { ...responseBody, providers }
       setConfig(payload)
       if (silent) {
         // Silent refresh: keep the user's in-flight form state (prompt,

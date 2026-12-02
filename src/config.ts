@@ -27,6 +27,9 @@ import {
   DASHSCOPE_API_KEY_ENV,
   GOOGLE_API_KEY_ENV,
   IMAGE_PROVIDERS,
+  isSelectableImageProvider,
+  SELECTABLE_IMAGE_PROVIDERS,
+  METAONTIC_AI_BASE_URL,
   OPENAI_API_KEY_ENV,
   OPENAI_COMPAT_API_KEY_ENV,
   SEEDREAM_API_KEY_ENV,
@@ -35,6 +38,8 @@ import {
   activeComfyUIWorkflow,
   resolveComfyUIWorkflows,
   resolveOpenAICompatChannel,
+  resolveOpenAICompatModels,
+  SEEDREAM_MODELS,
   type OpenAICompatChannel,
   type ArkBackgroundMode,
   type ArkOutputFormat,
@@ -65,6 +70,9 @@ export {
   DASHSCOPE_API_KEY_ENV,
   GOOGLE_API_KEY_ENV,
   IMAGE_PROVIDERS,
+  isSelectableImageProvider,
+  SELECTABLE_IMAGE_PROVIDERS,
+  METAONTIC_AI_BASE_URL,
   OPENAI_API_KEY_ENV,
   OPENAI_COMPAT_API_KEY_ENV,
   SEEDREAM_API_KEY_ENV,
@@ -90,6 +98,7 @@ export type ImageSize = typeof IMAGE_SIZES[number]
 
 /** Bundle configuration from the profile patch and the Web settings page. */
 export interface Config {
+  desktopDriversOnly?: true
   /** Opt in to public HTTPS:443 result downloads with pinned DNS and no redirects. */
   strictImageDownloads?: boolean
   /** Refuse web requests when the host connection admission service is absent. */
@@ -134,7 +143,7 @@ export interface Config {
     * `/v1/tasks/{task_id}` — that format also switches generation itself to
     * the async task flow. Defaults to `multipart`.
     */
-  openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync'
+  openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync' | 'newapiAsync'
   /**
    * Extra JSON fields merged into the JSON edit body last (can override the
    * built-in defaults), e.g. SenseNova's `watermark`/`prompt_extend`.
@@ -231,7 +240,7 @@ function volatile<T extends z>(schema: T): T {
  * rest of the codebase because the wrapping is unwrapped at the entry.
  */
 export const Config = z.object({
-  provider: volatile(z.union(IMAGE_PROVIDERS).default('google')),
+  provider: volatile(z.union(SELECTABLE_IMAGE_PROVIDERS).default('openai-compat')),
   cloudTimeoutMs: volatile(z.number().min(5_000).max(3_600_000).default(DEFAULT_CLOUD_TIMEOUT_MS)),
   strictImageDownloads: volatile(z.boolean().default(false)),
   requireHostAdmission: volatile(z.boolean().default(false)),
@@ -258,7 +267,7 @@ export const Config = z.object({
     qualityOptions: z.array(z.string()).default([]),
     extraBody: z.dict(z.any()).default({}),
     editSizeMode: z.union(['auto', 'selected']).default('auto'),
-    editFormat: z.union([z.const('multipart'), z.const('jsonImageUrlArray'), z.const('formReferenceImages'), z.const('siliconflowJson'), z.const('modelscopeAsync')]).default('multipart'),
+    editFormat: z.union([z.const('multipart'), z.const('jsonImageUrlArray'), z.const('formReferenceImages'), z.const('siliconflowJson'), z.const('modelscopeAsync'), z.const('newapiAsync')]).default('multipart'),
     editExtra: z.dict(z.any()).default({}),
     sizes: z.dict(z.dict(z.string())).default({}),
   })).default([])),
@@ -269,7 +278,7 @@ export const Config = z.object({
   openaiCompatQualityOptions: volatile(z.array(z.string()).default(['auto', 'low', 'medium', 'high'])),
   openaiCompatExtraBody: volatile(z.dict(z.any()).default({})),
   openaiCompatEditSizeMode: volatile(z.union(['auto', 'selected']).default('auto')),
-  openaiCompatEditFormat: volatile(z.union([z.const('multipart'), z.const('jsonImageUrlArray'), z.const('formReferenceImages'), z.const('siliconflowJson'), z.const('modelscopeAsync')]).default('multipart')),
+  openaiCompatEditFormat: volatile(z.union([z.const('multipart'), z.const('jsonImageUrlArray'), z.const('formReferenceImages'), z.const('siliconflowJson'), z.const('modelscopeAsync'), z.const('newapiAsync')]).default('multipart')),
   openaiCompatEditExtra: volatile(z.dict(z.any()).default({})),
   openaiCompatSizes: volatile(z.dict(z.dict(z.string())).default({})),
   seedreamBaseURL: volatile(z.string().default(DEFAULT_SEEDREAM_BASE_URL)),
@@ -323,7 +332,7 @@ export function resolveProvider(config: Config):
       }
       const model = config.openaiCompatModel?.trim()
       if (model === undefined || model.length === 0) {
-        throw new Error('OpenAI 兼容 provider requires a model name; set it in Settings > Plugins > Image generation.')
+        throw new Error(config.desktopDriversOnly ? 'MetaonticAI 需要生图模型。请在插件设置中拉取模型并选择默认模型。' : 'OpenAI 兼容 provider requires a model name; set it in Settings > Plugins > Image generation.')
       }
       return { provider: 'openai-compat', apiKeyEnv: OPENAI_COMPAT_API_KEY_ENV, model, baseURL, imageSize: '1024x1024', editFormat: compatEditFormat(config), editExtra: config.openaiCompatEditExtra ?? {} }
     }
@@ -414,25 +423,31 @@ export function withProviderOverrides(config: Config, provider?: ImageProvider, 
   }
 }
 
-/**
- * One-time migration: when the legacy single OpenAI slot points at a relay
- * (non-official base URL) and the compat row is empty, move the relay config
- * to the compat row so both can coexist. Returns the input untouched when
- * nothing needs moving.
- */
-export function migrateOpenAICompatConfig(config: Config): Config {
-  const legacyBase = config.openaiBaseURL?.trim() ?? ''
-  if (legacyBase.length === 0 || legacyBase === DEFAULT_OPENAI_BASE_URL) return config
-  if (hostOf(legacyBase) === 'api.openai.com') return config
-  if ((config.openaiCompatBaseURL?.trim() ?? '').length > 0) return config
-  const compatModel = config.openaiCompatModel?.trim() ?? ''
+/** Apply the two-driver defaults used by this plugin. */
+export function resolveDesktopDriverConfig(config: Config): Config {
+  const baseURL = config.openaiCompatBaseURL?.trim() || METAONTIC_AI_BASE_URL
+  let metaontic = false
+  try {
+    const url = new URL(baseURL)
+    metaontic = url.protocol === 'https:' && url.hostname === 'ai.bileego.com' && url.port === ''
+  } catch { /* A custom relay keeps its own model settings. */ }
+  const desktopModels = metaontic ? SEEDREAM_MODELS : []
+  const model = config.openaiCompatModel?.trim() || desktopModels[0] || ''
   return {
     ...config,
-    openaiCompatBaseURL: legacyBase,
-    ...(compatModel.length > 0 ? {} : { openaiCompatModel: config.openaiModel }),
-    ...((config.openaiCompatModels?.length ?? 0) > 0 ? {} : { openaiCompatModels: [compatModel || config.openaiModel?.trim() || ''].filter(Boolean) }),
-    openaiBaseURL: DEFAULT_OPENAI_BASE_URL,
-    ...(config.provider === 'openai' ? { provider: 'openai-compat' as const } : {}),
+    desktopDriversOnly: true,
+    provider: isSelectableImageProvider(config.provider) ? config.provider : 'openai-compat',
+    openaiCompatLabel: 'MetaonticAI',
+    openaiCompatBaseURL: baseURL,
+    openaiCompatModel: model,
+    openaiCompatModels: resolveOpenAICompatModels({
+      openaiCompatModel: model,
+      openaiCompatModels: config.openaiCompatModels?.length ? config.openaiCompatModels : desktopModels,
+    }),
+    openaiCompatActiveChannel: 'default',
+    openaiCompatChannels: [],
+    comfyuiWorkflows: [],
+    comfyuiWorkflowJson: '',
   }
 }
 

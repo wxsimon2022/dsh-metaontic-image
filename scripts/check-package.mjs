@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
-assert.equal(manifest.peerDependencies['@deepseek-ai/schemastery'], '>=3.18.4 <4')
+assert.equal(manifest.peerDependencies['@deepseek-ai/schemastery'], '>=3.19.0 <4')
 assert.ok(existsSync(join(root, 'lib', 'index.js')), 'Run the build before test:package')
 assert.ok(existsSync(join(root, 'lib', 'client.js')), 'Run the build before test:package')
 const npm = [
@@ -19,6 +19,7 @@ const npm = [
 assert.ok(npm, 'npm must be installed with Node for the isolated package check')
 const temporaryRoot = realpathSync(tmpdir())
 const home = realpathSync(await mkdtemp(join(temporaryRoot, 'dsh-metaontic-image-package-')))
+const npmCache = join(home, 'npm-cache')
 assert.equal(dirname(home), temporaryRoot)
 assert.ok(basename(home).startsWith('dsh-metaontic-image-package-'))
 
@@ -26,29 +27,35 @@ try {
   console.log('Packing the current plugin build for an independent installation...')
   const packed = JSON.parse(execFileSync(process.execPath, [npm, 'pack', '--ignore-scripts', '--json', '--pack-destination', home], {
     cwd: root, encoding: 'utf8', timeout: 60_000,
-    env: { ...process.env, npm_config_foreground_scripts: 'false', npm_config_ignore_scripts: 'true' },
+    env: {
+      ...process.env,
+      npm_config_cache: npmCache,
+      npm_config_foreground_scripts: 'false',
+      npm_config_ignore_scripts: 'true',
+    },
   }))
   const tarball = join(home, packed[0].filename)
   await writeFile(join(home, 'package.json'), JSON.stringify({
     name: 'image-gen-package-verification', private: true, type: 'module', dependencies: {
       'dsh-metaontic-image': `file:${tarball.replaceAll('\\', '/')}`,
-      '@deepseek-ai/cordis': '4.0.5',
-      '@deepseek-ai/schemastery': '3.18.4',
-      '@deepseek-ai/dsh-app-boot': '0.2.0-rc.2',
-      '@deepseek-ai/dsh-config-editor': '0.2.0-rc.2',
-      '@deepseek-ai/dsh-settings': '0.2.0-rc.2',
+      '@deepseek-ai/cordis': '4.1.0',
+      '@deepseek-ai/schemastery': '3.19.0',
+      '@deepseek-ai/dsh-app-boot': '0.2.2-rc.5',
+      '@deepseek-ai/dsh-config-editor': '0.2.2-rc.5',
+      '@deepseek-ai/dsh-settings': '0.2.2-rc.5',
       'schemastery-legacy': 'npm:@deepseek-ai/schemastery@3.18.2',
       react: '18.3.1',
       'react-test-renderer': '18.3.1',
     },
   }, null, 2))
-  console.log('Installing the tarball with published DSH 0.2.0-rc.2 services...')
+  console.log('Installing the tarball with published DSH 0.2.2-rc.5 services...')
   execFileSync(process.execPath, [npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund'], {
     cwd: home, stdio: 'inherit', timeout: 180_000,
+    env: { ...process.env, npm_config_cache: npmCache },
   })
   assert.ok(!realpathSync(join(home, 'node_modules', 'dsh-metaontic-image')).startsWith(root), 'The installed plugin must not link to the source checkout')
   await copyFile(join(root, 'scripts', 'fixtures', 'package-settings.mjs'), join(home, 'verify.mjs'))
-  for (const version of ['3.18.4', '3.18.2']) {
+  for (const version of ['3.19.0', '3.18.2']) {
     execFileSync(process.execPath, [join(home, 'verify.mjs'), version], { cwd: home, stdio: 'inherit', timeout: 60_000 })
   }
 } finally {

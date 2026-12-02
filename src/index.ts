@@ -6,7 +6,7 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { SettingsForms } from '@deepseek-ai/dsh-settings'
 import { defineTool, type ToolResult } from '@deepseek-ai/dsh-tools'
-import { Config, migrateOpenAICompatConfig, resolveProvider, selectComfyUIWorkflow, withOpenAICompatChannel, withProviderOverrides, type AspectRatio, type ImageSize } from './config.js'
+import { Config, resolveDesktopDriverConfig, resolveProvider, selectComfyUIWorkflow, withOpenAICompatChannel, withProviderOverrides, type AspectRatio, type ImageSize } from './config.js'
 import { withGenerationTimeout } from './generation-timeout.js'
 import { requireApiKey, resolveApiKey } from './credentials.js'
 import { CanvasMirror } from './canvas-state.js'
@@ -33,12 +33,12 @@ import { type ResolvedReferenceImage, resolveReferenceImages } from './reference
 import { decomposeSeedreamLayers, type LayerResult } from './seedream-layers.js'
 import { editSeedreamImage } from './seedream.js'
 import { generateSubscriptionImage, registerSubscriptionRoutes, subscriptionToolParameters, SubscriptionManager } from './subscription.js'
-import { CANVAS_STATE_ROUTE, DEFAULT_CLOUD_TIMEOUT_MS, IMAGE_GENERATION_NAMESPACE, cloudTimeoutFor, IMAGE_PROVIDERS, IMPORT_ROUTE, INSPIRATION_ROUTE, PREVIEW_ROUTE, STORAGE_STATS_ROUTE, STUDIO_ROUTE, TEST_CONNECTION_ROUTE, THUMB_ROUTE, VAULT_DELETE_ROUTE, VAULT_REFS_ROUTE, VAULT_ROUTE, ZIP_CANCEL_ROUTE, ZIP_PROGRESS_ROUTE, ZIP_ROUTE, mergeComfyUIPrompt, resolveOpenAICompatChannel, type ImageProvider } from './shared.js'
+import { CANVAS_STATE_ROUTE, DEFAULT_CLOUD_TIMEOUT_MS, IMAGE_GENERATION_NAMESPACE, cloudTimeoutFor, SELECTABLE_IMAGE_PROVIDERS, isAsyncImageEditFormat, isSelectableImageProvider, IMPORT_ROUTE, INSPIRATION_ROUTE, PREVIEW_ROUTE, STORAGE_STATS_ROUTE, STUDIO_ROUTE, TEST_CONNECTION_ROUTE, THUMB_ROUTE, VAULT_DELETE_ROUTE, VAULT_REFS_ROUTE, VAULT_ROUTE, ZIP_CANCEL_ROUTE, ZIP_PROGRESS_ROUTE, ZIP_ROUTE, mergeComfyUIPrompt, resolveOpenAICompatChannel, type ImageProvider } from './shared.js'
 import { createInspirationRoute } from './inspiration-route.js'
 import { BUNDLED_INSPIRATION_CATALOG, searchInspirationCases } from './inspiration.js'
 import { channelPollsTask, channelSelectsGif, chatToolSize, generateFromStudio, describeStudio } from './studio.js'
 import { serveStudio } from './studio-route.js'
-import { serveTestConnection } from './test-route.js'
+import { fetchOpenAIImageModels, serveTestConnection } from './test-route.js'
 import { describeSettingsHealth, serveSettingsHealth } from './settings-health.js'
 import { SETTINGS_HEALTH_ROUTE, type SettingsHealth } from './shared.js'
 import { deleteImageFromWorkspace, getDshWorkspaceRoots, getDshWorkspacesFull, saveImageToWorkspace } from './workspace-save.js'
@@ -215,16 +215,25 @@ function assertGifProvider(args: Pick<SingleGenerationArgs, 'output_format' | 'f
 /** Validate the untrusted per-call provider override from tool arguments. */
 function providerOverrideOf(value: unknown): ImageProvider | undefined {
   if (value === undefined || value === null || value === '') return undefined
-  if (typeof value !== 'string' || !(IMAGE_PROVIDERS as readonly string[]).includes(value)) {
-    throw new Error(`Unsupported provider ${JSON.stringify(value)}. Supported providers: ${IMAGE_PROVIDERS.join(', ')}.`)
+  if (typeof value !== 'string' || !isSelectableImageProvider(value as ImageProvider)) {
+    throw new Error(`Unsupported provider ${JSON.stringify(value)}. Supported providers: ${SELECTABLE_IMAGE_PROVIDERS.join(', ')}.`)
   }
   return value as ImageProvider
 }
 
 function configForToolCall(config: Config, provider: ImageProvider | undefined, channel: string | undefined): Config {
+  if (channel !== undefined && channel !== 'default') throw new Error('MetaonticAI only supports its default channel.')
   const selected = provider ?? config.provider ?? 'google'
   if (channel !== undefined && selected !== 'openai-compat') throw new Error('The channel argument is only supported with provider=openai-compat.')
   return selected === 'openai-compat' ? withOpenAICompatChannel(config, channel) : config
+}
+
+async function withDiscoveredMetaonticModel(ctx: Context, config: Config, signal: AbortSignal): Promise<Config> {
+  if (config.provider !== 'openai-compat' || config.openaiCompatModel?.trim()) return config
+  const key = await requireApiKey(ctx, 'openai-compat')
+  const models = await fetchOpenAIImageModels('openai-compat', config, key, signal)
+  if (!models.ok || models.models.length !== 1) return config
+  return { ...config, openaiCompatModel: models.models[0]! }
 }
 
 export function apply(ctx: Context, config: Config = {}): void {
@@ -241,10 +250,8 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
     return out as Config
   }
-  // Migration on every read: relay configs saved under the old single OpenAI
-  // slot keep moving to the dedicated compat row until the persisted copy is
-  // rewritten, so both rows coexist after any upgrade.
-  let current: () => Config = () => migrateOpenAICompatConfig(plainConfig(config))
+  const effectiveConfig = (source: Config): Config => resolveDesktopDriverConfig(plainConfig(source))
+  let current: () => Config = () => effectiveConfig(config)
   const knownWorkspaceRoots = new Set<string>()
   // Host-side mirror of the workbench infinite canvas: fed by the canvas-state
   // route, read by the canvas tools, the edit_image canvas_selection source,
@@ -272,7 +279,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const vaultConfig = () => vaultConfigOf(current())
 
   const settingsHealth = installImageSettings(ctx, current(), {
-    setSource: source => { current = () => migrateOpenAICompatConfig(plainConfig(source())) },
+    setSource: source => { current = () => effectiveConfig(source()) },
     onChange: () => { void refreshImageToolContext() },
   })
   // Request-image variants are generated on demand and cached forever by the
@@ -493,9 +500,12 @@ export function apply(ctx: Context, config: Config = {}): void {
           }
         },
         generate: (input, signal) => {
+          const config = current()
           const fallbackRoot = Array.from(knownWorkspaceRoots)[0] || process.cwd()
-          return generateFromStudio(ctx, current(), input, signal, fallbackRoot, subscriptionManager)
+          return generateFromStudio(ctx, config, input, signal, fallbackRoot, subscriptionManager)
         },
+        accepts: input => isSelectableImageProvider(input.provider)
+          && (input.channel === undefined || input.channel === 'default'),
         maxBodyBytes: Math.ceil(ctx.attachments.imageLimits.maxImageBytes * 1.4 * 5) + 256 * 1024,
         timeoutMs: current().cloudTimeoutMs ?? DEFAULT_CLOUD_TIMEOUT_MS,
         channelSelectsGif: input => channelSelectsGif(current(), input),
@@ -517,7 +527,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const generateSingle = async (rawArgs: SingleGenerationArgs, exec: { agent?: { session: { header: { cwd?: string } } }; signal: AbortSignal }): Promise<GeneratedValue> => {
     const cleaned = cleanImageToolArgs(rawArgs)
     const requestConfig = configForToolCall(current(), providerOverrideOf(cleaned.provider), cleaned.channel)
-    const active = resolveProvider(withProviderOverrides(requestConfig, providerOverrideOf(cleaned.provider), cleaned.model))
+    const active = resolveProvider(await withDiscoveredMetaonticModel(ctx, withProviderOverrides(requestConfig, providerOverrideOf(cleaned.provider), cleaned.model), exec.signal))
     const args = dropForeignOutputFields(cleaned, active.provider)
     assertGifProvider(args, active.provider)
     if (args.background !== undefined) {
@@ -633,7 +643,8 @@ export function apply(ctx: Context, config: Config = {}): void {
       ? undefined
       : { ...(channelExtras ?? {}), ...(perCallBackground ?? {}) }
     const extraBody = mergedExtras !== undefined ? { ...mergedExtras, ...outputFields } : Object.keys(outputFields).length === 0 ? undefined : outputFields
-    const asyncTask = active.provider === 'openai-compat' && active.editFormat === 'modelscopeAsync'
+    const asyncFormat = active.provider === 'openai-compat' && isAsyncImageEditFormat(active.editFormat) ? active.editFormat : undefined
+    const asyncTask = asyncFormat !== undefined
     const generated = await runCloud(signal => generateOpenAICompatibleImage({
       strictImageDownloads: current().strictImageDownloads === true,
       provider: active.provider,
@@ -647,8 +658,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       ...(quality === undefined ? {} : { quality }),
       ...(extraBody === undefined ? {} : { extraBody }),
       ...(arkOptions === undefined ? {} : { arkOptions }),
-      // The ModelScope async format also switches generation to the task flow (#140).
-      ...(asyncTask ? { asyncImages: true } : {}),
+      // Both async formats also switch generation to their task flow.
+      ...(asyncFormat === 'modelscopeAsync' ? { asyncImages: true } : {}),
+      ...(asyncFormat === 'newapiAsync' ? { newApiTask: {} } : {}),
       // A polled task can run for minutes, so it gets the long default timeout like a GIF.
     }), gifRequested || asyncTask)
     // Report what the provider actually delivered: a relay that ignores
@@ -670,7 +682,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     description: 'Generate a new image with the configured provider. Use when the user asks to create or draw a new image; use edit_image instead when they want to change an existing image. Give a complete visual prompt including subject, composition, style, lighting, and any exact text that should appear. The optional provider/model arguments switch provider or model for this call only when the user asks for a specific one. A successful image is attached directly to the conversation and may also be saved under the session workspace. Do not call read, glob, or other tools to locate or verify the image.',
     parameters: {
       prompt: { type: 'string', required: true, description: 'Complete description of the image to generate.' },
-      provider: { type: 'string', enum: ['google', 'openai', 'openai-compat', 'seedream', 'dashscope', 'xai', 'zhipu', 'comfyui', 'chatgpt-sub', 'grok-sub', 'google-sub'], description: 'OMIT unless the user explicitly requests a specific image provider. Omission uses the saved default; never guess a channel or fill this with an empty string. chatgpt-sub, grok-sub, and google-sub use logged-in subscription accounts instead of API keys.' },
+      provider: { type: 'string', enum: [...SELECTABLE_IMAGE_PROVIDERS], description: 'OMIT unless the user explicitly requests a specific image provider. Omission uses the saved default; never guess a channel or fill this with an empty string. ' },
       model: { type: 'string', description: 'OMIT unless the user explicitly requests a specific model; omission uses the configured model. Optional override for this call only. Not used by ComfyUI (use workflow instead) nor by the subscription providers (model fixed by the subscription).' },
       channel: { type: 'string', description: 'Optional configured OpenAI-compatible channel id for this call only. Only meaningful with provider=openai-compat; omit to use the active channel.' },
       aspect_ratio: { type: 'string', enum: ['1:1', '3:2', '2:3', '4:3', '3:4', '4:5', '5:4', '16:9', '9:16', '21:9'], description: 'Optional output aspect ratio for Google Gemini, xAI Grok, subscription channels, and ComfyUI workflows with {{width}}/{{height}} placeholders (about one megapixel).' },
@@ -693,7 +705,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     description: 'Generate several images in one call, one per prompt, in order. Use for batches, variations, or illustration sets; prefer generate_image for a single image. Every successful image is attached to the conversation and may be saved under the session workspace. Items generate sequentially; a failed item is reported in the failures list and does not abort the rest. The optional provider/model/size arguments apply to every item.',
     parameters: {
       prompts: { type: 'array', items: { type: 'string' }, required: true, description: 'Ordered complete prompts; one image is generated per entry (1-10).' },
-      provider: { type: 'string', enum: ['google', 'openai', 'openai-compat', 'seedream', 'dashscope', 'xai', 'zhipu', 'comfyui', 'chatgpt-sub', 'grok-sub', 'google-sub'], description: 'OMIT unless the user explicitly requests a specific image provider. Uses the saved default for all items; never guess a channel or fill unused fields with empty strings.' },
+      provider: { type: 'string', enum: [...SELECTABLE_IMAGE_PROVIDERS], description: 'OMIT unless the user explicitly requests a specific image provider. Uses the saved default for all items; never guess a channel or fill unused fields with empty strings.' },
       model: { type: 'string', description: 'OMIT unless the user explicitly requests a specific model for every item; omission uses the configured model.' },
       channel: { type: 'string', description: 'Optional configured OpenAI-compatible channel id applied to every item; omit to use the active channel.' },
       aspect_ratio: { type: 'string', enum: ['1:1', '3:2', '2:3', '4:3', '3:4', '4:5', '5:4', '16:9', '9:16', '21:9'], description: 'Optional output aspect ratio for Google Gemini, xAI Grok, subscription channels, and ComfyUI workflows with {{width}}/{{height}} placeholders (about one megapixel).' },
@@ -783,7 +795,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     description: 'Edit, combine, or restyle existing images with the configured provider. Images attached inline to the latest human message are already readable DSH attachments even when no workspace file exists. In that case, call edit_image immediately with prompt only (plus output options such as output_format=gif when the user wants an animation); NEVER call read_image, glob, or shell to locate them, and NEVER invent @ paths. All inline images will be used in upload order. For specific older conversation images use source_attachment_id or source_attachment_ids; both canonical sha256: IDs and full bare SHA-256 digests are accepted. For files the user explicitly names in the workspace use source_path or source_paths. For what the user selected or drew on the image-gen workbench canvas (for example a hand-drawn sketch) use source=canvas_selection; canvas_state can verify a selection exists first. Provide exactly one selector field. Without a selector, images from the latest human message take priority; only when that message has no images does editing fall back to the newest conversation image. When the user wants a person, character, or object from the reference images kept as the same identity, write short hard identity-preservation instructions (use the same subject from the references; do not redesign it or synthesize a similar-looking replacement; change only scene, clothing, pose, lighting, style, or composition) instead of long generic appearance descriptions, which make the model replace the subject with a synthesized lookalike.',
     parameters: {
       prompt: { type: 'string', required: true, description: 'Describe the changes to make while preserving everything else that should remain.' },
-      provider: { type: 'string', enum: ['google', 'openai', 'openai-compat', 'seedream', 'dashscope', 'xai', 'zhipu', 'comfyui', 'chatgpt-sub', 'grok-sub', 'google-sub'], description: 'OMIT unless the user explicitly requests a specific image provider. Omission uses the saved default; never guess a channel or fill this with an empty string. Subscription providers edit through their logged-in accounts.' },
+      provider: { type: 'string', enum: [...SELECTABLE_IMAGE_PROVIDERS], description: 'OMIT unless the user explicitly requests a specific image provider. Omission uses the saved default; never guess a channel or fill this with an empty string. ' },
       model: { type: 'string', description: 'OMIT unless the user explicitly requests a specific model; omission uses the configured model. Optional override for this call only. Not used by ComfyUI (use workflow instead) nor by the subscription providers (model fixed by the subscription).' },
       channel: { type: 'string', description: 'Optional configured OpenAI-compatible channel id for this call only. Only meaningful with provider=openai-compat; omit to use the active channel.' },
       source: { type: 'string', enum: ['conversation', 'canvas_selection'], description: 'Optional. Omit (or use conversation) to edit images from the conversation or the other selector fields. canvas_selection uses the current selection on the image-gen workbench infinite canvas as the reference image(s): full-resolution originals when the selection is conversation-generated images, plus a screenshot of the whole selection when it also contains other content (hand-drawn strokes, pasted images). Choose this when the user refers to what they selected or drew on the canvas; combine with no other selector field.' },
@@ -803,7 +815,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     async execute(rawArgs, exec): Promise<GeneratedValue> {
       const cleaned = cleanImageToolArgs(rawArgs)
       const requestConfig = configForToolCall(current(), providerOverrideOf(cleaned.provider), cleaned.channel)
-      const active = resolveProvider(withProviderOverrides(requestConfig, providerOverrideOf(cleaned.provider), cleaned.model, 'edit'))
+      const active = resolveProvider(await withDiscoveredMetaonticModel(ctx, withProviderOverrides(requestConfig, providerOverrideOf(cleaned.provider), cleaned.model, 'edit'), exec.signal))
       const args = dropForeignOutputFields(cleaned, active.provider)
       assertGifProvider(args, active.provider)
       if (args.background !== undefined) {
@@ -905,7 +917,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         // ModelScope edits poll for minutes, so the configured cloud timeout
         // must bound them exactly like generation (#143 review). Other edit
         // formats are single synchronous requests and stay unchanged.
-        const generated = active.provider === 'openai-compat' && active.editFormat === 'modelscopeAsync'
+        const generated = active.provider === 'openai-compat' && isAsyncImageEditFormat(active.editFormat)
           ? await withGenerationTimeout(cloudTimeoutFor(current().cloudTimeoutMs, true), exec.signal, signal => editOpenAICompatibleImage({ ...editRequest, signal }))
           : await editOpenAICompatibleImage(editRequest)
         const output = editSize ?? 'auto'
@@ -1250,7 +1262,7 @@ function installImageSettings(ctx: Context, config: Config, hooks: SettingsHooks
     service = settings
     const health = describeSettingsHealth(settings, Config)
     if (health.settings === 'live' && !health.liveSchema) {
-      ctx.logger.warn('dsh-metaontic-image: the loaded schema lacks volatile fields required by this DSH settings service. Install @deepseek-ai/schemastery >=3.18.4 <4 in the plugin profile and check which copy the plugin resolves; settings cannot be saved with this schema.')
+      ctx.logger.warn('dsh-metaontic-image: the loaded schema lacks volatile fields required by this DSH settings service. Install @deepseek-ai/schemastery >=3.19.0 <4 in the plugin profile and check which copy the plugin resolves; settings cannot be saved with this schema.')
     }
     if (typeof settings.installSection === 'function') {
       settings.installSection(ctx, IMAGE_GENERATION_NAMESPACE, Config, config, hooks)

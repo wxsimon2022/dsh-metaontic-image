@@ -18,6 +18,7 @@ import {
 } from './shared.js'
 
 export interface StudioRouteDeps {
+  accepts?(input: StudioGenerateRequest): boolean
   describe(): Promise<StudioConfigResponse>
   generate(input: StudioGenerateRequest, signal: AbortSignal): Promise<StudioGenerateResponse>
   maxBodyBytes: number
@@ -68,6 +69,7 @@ export async function serveStudio(req: IncomingMessage, res: ServerResponse, dep
     let input: StudioGenerateRequest
     try {
       input = parseStudioGenerateRequest(JSON.parse(await readBody(req, deps.maxBodyBytes)))
+      if (deps.accepts?.(input) === false) throw new Error('请选择 MetaonticAI 或火山引擎。')
     } catch (error) {
       return jsonError(res, 400, errorMessage(error, 'invalid-request'))
     }

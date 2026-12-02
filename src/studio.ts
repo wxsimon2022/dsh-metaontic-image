@@ -21,11 +21,14 @@ import { generateSubscriptionImage, vendorOf, type SubscriptionManager } from '.
 import {
   CLOUD_IMAGE_PROVIDERS,
   DEFAULT_SUBSCRIPTION_MODELS,
+  SELECTABLE_IMAGE_PROVIDERS,
   SUBSCRIPTION_PROVIDERS,
+  isAsyncImageEditFormat,
   isSubscriptionProvider,
   resolveOpenAICompatChannel,
   resolveOpenAICompatChannels,
   resolveOpenAICompatModels,
+  seedreamModelOptions,
   studioWatermarkCapability,
   studioModelForMode,
   studioModelOptionsForMode,
@@ -215,9 +218,11 @@ export async function describeStudio(
   subscriptions?: SubscriptionManager | undefined,
 ): Promise<StudioConfigResponse> {
   const effectiveConfig = withCachedChannelModels(config).config
+  const cloudProviders: readonly CloudImageProvider[] = config.desktopDriversOnly ? SELECTABLE_IMAGE_PROVIDERS : CLOUD_IMAGE_PROVIDERS
+  const subscriptionProviders = config.desktopDriversOnly ? [] : SUBSCRIPTION_PROVIDERS
   const compatChannels = resolveOpenAICompatChannels(effectiveConfig)
   const configuredEntries = await Promise.all([
-    ...CLOUD_IMAGE_PROVIDERS.filter(provider => provider !== 'openai-compat').map(async provider => {
+    ...cloudProviders.filter(provider => provider !== 'openai-compat').map(async provider => {
       return [provider, await resolveApiKey(ctx, provider) !== undefined] as const
     }),
     ...compatChannels.map(async channel => {
@@ -225,7 +230,7 @@ export async function describeStudio(
     }),
   ])
   const configured = Object.fromEntries(configuredEntries) as Record<string, boolean>
-  const cloudRows = CLOUD_IMAGE_PROVIDERS.flatMap(provider => provider === 'openai-compat'
+  const cloudRows = cloudProviders.flatMap(provider => provider === 'openai-compat'
     ? compatChannels.map(channel => studioProfile(effectiveConfig, provider, configured[`openai-compat:${channel.id}`] === true, channel.id))
     : [studioProfile(effectiveConfig, provider, configured[provider] === true)])
   // Return cached models right away and tell the workbench when a probe is pending.
@@ -241,10 +246,10 @@ export async function describeStudio(
   })
   // Subscription profiles: configured means "signed in", and the parameter
   // matrix collapses to a single channel-default pair (prompt-only channels).
-  const subStatuses = await Promise.all(SUBSCRIPTION_PROVIDERS.map(async provider => {
+  const subStatuses = await Promise.all(subscriptionProviders.map(async provider => {
     return [provider, subscriptions !== undefined && (await subscriptions.loginStatus(vendorOf(provider))).state === 'logged-in'] as const
   }))
-  const subProfiles = SUBSCRIPTION_PROVIDERS.map(provider => {
+  const subProfiles = subscriptionProviders.map(provider => {
     const signedIn = subStatuses.find(entry => entry[0] === provider)?.[1] === true
     return subscriptionStudioProfile(provider, signedIn)
   })
@@ -297,9 +302,9 @@ const SUBSCRIPTION_DISPLAY_LABELS: Record<SubscriptionProvider, string> = {
   'google-sub': 'Google 订阅',
 }
 
-/** A channel on ModelScope's async task flow (#140) polls for minutes, so it gets the long timeout like a GIF. */
+/** A channel on an async task flow (ModelScope or New API) polls for minutes, so it gets the long timeout like a GIF. */
 export function channelPollsTask(config: Config, input: Pick<StudioGenerateRequest, 'provider' | 'channel'>): boolean {
-  return input.provider === 'openai-compat' && compatEditFormat(withOpenAICompatChannel(config, input.channel)) === 'modelscopeAsync'
+  return input.provider === 'openai-compat' && isAsyncImageEditFormat(compatEditFormat(withOpenAICompatChannel(config, input.channel)))
 }
 
 /** A generation on an OpenAI-compatible channel whose extras select GIF is a GIF request even when it carries no `output`. */
@@ -400,10 +405,12 @@ export async function generateFromStudio(
       // rasterOnly would reject an SVG only after the provider has generated
       // (and billed) it, so a channel that defaults to SVG is refused up front.
       if (extraBody?.output_format === 'svg') throw new Error('该渠道默认输出 SVG；工作台仅支持位图，请更换渠道或调整渠道输出格式')
+      const asyncFormat = p === 'openai-compat' && isAsyncImageEditFormat(wired.editFormat) ? wired.editFormat : undefined
       generated = rasterOnly(input.mode === 'edit'
         ? await editOpenAICompatibleImage({ strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, baseURL: wired.baseURL, model: wired.model, prompt: input.prompt, sourceImages, ...(size === undefined ? {} : { size }), maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal, ...(quality === undefined ? {} : { quality }), ...(extraBody === undefined ? {} : { extraBody }), ...(p === 'openai-compat' ? { editFormat: wired.editFormat, editExtra: wired.editExtra, editSizeMode: requestConfig.openaiCompatEditSizeMode ?? 'auto' } : p === 'xai' ? { editFormat: 'xaiJson' as const } : {}) })
-        : await generateOpenAICompatibleImage({ strictImageDownloads: requestConfig.strictImageDownloads === true, provider: p, apiKey: credential, baseURL: wired.baseURL, model: wired.model, prompt: input.prompt, ...(size === undefined ? {} : { size }), maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal, ...(quality === undefined ? {} : { quality }), ...(extraBody === undefined ? {} : { extraBody }), // The ModelScope async format also switches generation to the task flow (#140).
-          ...(p === 'openai-compat' && wired.editFormat === 'modelscopeAsync' ? { asyncImages: true } : {}) }))
+        : await generateOpenAICompatibleImage({ strictImageDownloads: requestConfig.strictImageDownloads === true, provider: p, apiKey: credential, baseURL: wired.baseURL, model: wired.model, prompt: input.prompt, ...(size === undefined ? {} : { size }), maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal, ...(quality === undefined ? {} : { quality }), ...(extraBody === undefined ? {} : { extraBody }), // Both async formats also switch generation to their task flow.
+          ...(asyncFormat === 'modelscopeAsync' ? { asyncImages: true } : {}),
+          ...(asyncFormat === 'newapiAsync' ? { newApiTask: {} } : {}) }))
       output = size ?? `${input.ratio}, ${input.quality}`
     } else if (wired.provider === 'seedream') {
       const size = cloudCapability('seedream', wired.model).sizeFor?.(input.ratio, input.quality) ?? input.quality
@@ -663,7 +670,7 @@ export function studioProfile(config: Config, provider: CloudImageProvider, conf
     ...result,
     ...(channel === undefined ? {} : { channel: channel.id, label: channel.label }),
     ...(editModel ? { editModel } : {}),
-    ...(gifEditFormat !== undefined && gifEditFormat !== 'modelscopeAsync' ? {
+    ...(gifEditFormat !== undefined && !isAsyncImageEditFormat(gifEditFormat) ? {
       supportsGif: scoped.openaiCompatSupportsGif === true || scoped.openaiCompatExtraBody?.output_format === 'gif',
       supportsGifEditing: scoped.openaiCompatSupportsGif === true && gifEditFormat === 'multipart',
     } : {}),
@@ -701,7 +708,8 @@ function cloudStudioProfile(config: Config, provider: CloudImageProvider, config
   }
   // Every remaining cloud row reads its picker shape from the capability table.
   const cap = cloudCapability(provider as Exclude<CloudImageProvider, 'openai-compat'>, model)
-  return profile(provider, model, configured, cap.ratioOptions, cap.qualityOptions, cap.defaultRatio, cap.defaultQuality)
+  const result = profile(provider, model, configured, cap.ratioOptions, cap.qualityOptions, cap.defaultRatio, cap.defaultQuality)
+  return provider === 'seedream' ? { ...result, modelOptions: seedreamModelOptions(model) } : result
 }
 
 /** Output capabilities remain visible before credentials, address or model are configured. */

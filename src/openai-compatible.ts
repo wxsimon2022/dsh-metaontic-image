@@ -51,6 +51,17 @@ export interface CompatibleReferenceImage {
   mediaType: ImageMediaType
 }
 
+/** Optional controls for the New API task transport used by MetaonticAI. */
+export interface NewApiAsyncTaskOptions {
+  /** Submission route segment, `/tasks/{platform}`. Defaults to `doubao`. */
+  platform?: string
+  /**
+   * Seedream rejects images below 3,686,400 pixels. The task transport scales
+   * a WIDTHxHEIGHT request up to this floor before submitting.
+   */
+  minPixels?: number
+}
+
 export async function generateOpenAICompatibleImage(input: {
   provider: 'openai' | 'openai-compat' | 'seedream' | 'xai' | 'zhipu'
   apiKey: string
@@ -80,7 +91,22 @@ export async function generateOpenAICompatibleImage(input: {
    * edit format, so every other relay keeps today's request shape untouched.
    */
   asyncImages?: boolean
+  /**
+   * New API relay task mode: submit `POST /tasks/{platform}`, poll
+   * `GET /tasks/{id}`, then read `GET /tasks/{id}/artifacts`. Used by the
+   * MetaonticAI Seedream channels that do not expose a synchronous image API.
+   */
+  newApiTask?: NewApiAsyncTaskOptions
 }): Promise<GeneratedCompatibleImage> {
+  if (input.newApiTask !== undefined) {
+    return runNewApiAsyncTask({
+      ...input,
+      prompt: input.prompt,
+      sourceImages: [],
+      extra: input.extraBody ?? {},
+      task: input.newApiTask,
+    })
+  }
   if (input.asyncImages === true) {
     return runModelScopeAsyncTask({
       ...input,
@@ -115,8 +141,10 @@ export async function generateOpenAICompatibleImage(input: {
  * How the edits endpoint expects its request body (#41). `modelscopeAsync`
  * additionally switches generation itself to ModelScope's async task flow
  * (#140): submit → poll `/v1/tasks/{id}` → download `output_images`.
+ * `newapiAsync` selects the New API relay task flow: submit `/tasks/{platform}`
+ * → poll `/tasks/{id}` → download the first image artifact's `content_url`.
  */
-export type CompatEditFormat = 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'xaiJson' | 'qwenJson' | 'modelscopeAsync'
+export type CompatEditFormat = 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'xaiJson' | 'qwenJson' | 'modelscopeAsync' | 'newapiAsync'
 
 export async function editOpenAICompatibleImage(input: {
   apiKey: string
@@ -158,7 +186,20 @@ export async function editOpenAICompatibleImage(input: {
    * aspect_ratio/resolution pair.
    */
   extraBody?: Readonly<Record<string, unknown>>
+  /** Optional controls for the New API task transport when `editFormat` is `newapiAsync`. */
+  newApiTask?: NewApiAsyncTaskOptions
 }): Promise<GeneratedCompatibleImage> {
+  if (input.editFormat === 'newapiAsync') {
+    // New API relays run Seedream as an async task even for image-to-image.
+    // References ride the same `image` array as generation, never multipart.
+    return runNewApiAsyncTask({
+      ...input,
+      prompt: input.prompt,
+      sourceImages: input.sourceImages,
+      extra: { ...(input.editExtra ?? {}), ...(input.extraBody ?? {}) },
+      task: input.newApiTask ?? {},
+    })
+  }
   if (input.editFormat === 'modelscopeAsync') {
     // ModelScope edits through the same async generations endpoint (#140):
     // references ride the JSON body as `image_url`, never multipart /edits.
@@ -497,6 +538,341 @@ function modelScopeTaskEnvelopeTaskId(payload: unknown): string | undefined {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return undefined
   const record = payload as { task_id?: unknown; task_status?: unknown }
   return typeof record.task_id === 'string' && record.task_id.length > 0 && typeof record.task_status === 'string' ? record.task_id : undefined
+}
+
+/** New API relay task defaults, matching the Seedream calling chain in videoflow-ai. */
+export const NEWAPI_DEFAULT_TASK_PLATFORM = 'doubao'
+export const NEWAPI_MIN_IMAGE_PIXELS = 3_686_400
+const NEWAPI_MAX_IMAGE_EDGE = 4096
+const NEWAPI_POLL_INTERVAL_MS = 5000
+const NEWAPI_POLL_BUDGET_MS = 900_000
+const NEWAPI_SAFETY_SOFTEN_SUFFIX = '风格要求：插画/绘画质感，非写实摄影；画面中的人物是虚构形象，避免与任何真实人物相似。'
+
+const NEWAPI_SUCCESS_STATES = new Set(['succeeded', 'success', 'completed', 'complete', 'done', 'finished'])
+const NEWAPI_FAILED_STATES = new Set(['failed', 'failure', 'error', 'cancelled', 'canceled'])
+
+interface NewApiAsyncInput extends ImageResponseOptions {
+  apiKey: string
+  model: string
+  prompt: string
+  size?: string | undefined
+  sourceImages: CompatibleReferenceImage[]
+  extra: Readonly<Record<string, unknown>>
+  signal: AbortSignal
+  task: NewApiAsyncTaskOptions
+  /** Milliseconds between task-status polls; test hook. */
+  pollIntervalMs?: number
+  /** Total wall-clock budget for the whole task; test hook. */
+  pollBudgetMs?: number
+}
+
+class NewApiTaskError extends Error {
+  constructor(message: string, readonly contentRejected = false) {
+    super(message)
+    this.name = 'NewApiTaskError'
+  }
+}
+
+/**
+ * Scale a WIDTHxHEIGHT request up to Seedream's pixel floor. Videoflow-ai
+ * found that Seedream 5.0 rejects anything below 3,686,400 pixels with a 400
+ * InvalidParameter; it also needs even dimensions and a 4096 px longest edge.
+ * Non-pixel size tiers are passed through unchanged.
+ */
+export function fitNewApiImageSize(size: string | undefined, minPixels = NEWAPI_MIN_IMAGE_PIXELS): string | undefined {
+  if (size === undefined || size.length === 0) return size
+  const match = /^\s*(\d+)\s*[xX×]\s*(\d+)\s*$/.exec(size)
+  if (match?.[1] === undefined || match[2] === undefined) return size
+  let width = Number(match[1])
+  let height = Number(match[2])
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) return size
+  if (minPixels > 0 && width * height < minPixels) {
+    const scale = Math.sqrt(minPixels / (width * height))
+    width = Math.ceil(width * scale)
+    height = Math.ceil(height * scale)
+  }
+  const longest = Math.max(width, height)
+  if (longest > NEWAPI_MAX_IMAGE_EDGE) {
+    const shrink = NEWAPI_MAX_IMAGE_EDGE / longest
+    width = Math.floor(width * shrink)
+    height = Math.floor(height * shrink)
+  }
+  width -= width % 2
+  height -= height % 2
+  while (minPixels > 0 && width * height < minPixels) {
+    // Keep the longest edge at the cap: after a shrink the shorter side is the
+    // one that still has room to grow.
+    if (height < NEWAPI_MAX_IMAGE_EDGE && (width >= NEWAPI_MAX_IMAGE_EDGE || height <= width)) height += 2
+    else width += 2
+  }
+  return `${String(width)}x${String(height)}`
+}
+
+function newApiEndpoint(baseURL: string, path: string): string {
+  try {
+    return new URL(path, baseURL.endsWith('/') ? baseURL : `${baseURL}/`).toString()
+  } catch {
+    throw new Error('New API image endpoint must be an absolute URL')
+  }
+}
+
+function newApiTaskPath(taskId: string, suffix = ''): string {
+  return `tasks/${encodeURIComponent(taskId)}${suffix}`
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** First matching key in a nested response, mirroring videoflow-ai's `_find_key`. */
+function findNewApiValue(payload: unknown, keys: readonly string[]): unknown {
+  if (Array.isArray(payload)) {
+    for (const entry of payload) {
+      const found = findNewApiValue(entry, keys)
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+  if (!isRecord(payload)) return undefined
+  for (const key of keys) {
+    if (payload[key] !== undefined) return payload[key]
+  }
+  for (const value of Object.values(payload)) {
+    const found = findNewApiValue(value, keys)
+    if (found !== undefined) return found
+  }
+  return undefined
+}
+
+function newApiTaskId(payload: unknown): string | undefined {
+  const found = findNewApiValue(payload, ['task_id', 'taskId', 'request_id', 'id'])
+  return typeof found === 'string' && found.length > 0 ? found : undefined
+}
+
+function newApiTaskStatus(payload: unknown): string {
+  const status = findNewApiValue(payload, ['status', 'state', 'task_status'])
+  return typeof status === 'string' ? status.trim().toLowerCase() : ''
+}
+
+function newApiFailureDetail(payload: unknown, fallback: string): string {
+  const error = findNewApiValue(payload, ['error'])
+  if (isRecord(error)) {
+    for (const key of ['message', 'code', 'detail']) {
+      const value = error[key]
+      if (typeof value === 'string' && value.trim().length > 0) return value.trim()
+    }
+  } else if (typeof error === 'string' && error.trim().length > 0) {
+    return error.trim()
+  }
+  for (const key of ['fail_reason', 'message', 'detail', 'msg']) {
+    const value = findNewApiValue(payload, [key])
+    if (typeof value === 'string' && value.trim().length > 0) return value.trim()
+  }
+  return fallback
+}
+
+/** Content-safety failures benefit from dropping references and softening the prompt. */
+function isNewApiContentRejection(text: string): boolean {
+  return /outputimagesensitivecontentdetected|output image may contain sensitive|real person|privacyinformation|privacy information|content[ _-]?(?:policy|safety)|safety policy|sensitive|违规|敏感|涉政/i.test(text)
+}
+
+/** A subset of relay validation errors that specifically point at optional Seedream fields. */
+function rejectsOptionalNewApiFields(status: number, text: string): boolean {
+  if (status !== 400 && status !== 422) return false
+  const lowered = text.toLowerCase()
+  const invalid = /invalidparameter|invalid[ _-]?parameter|invalid_request_error|unknown (?:field|parameter)|unrecognized (?:field|parameter)|unsupported (?:field|parameter)|not support|不支持|无效|未知|参数校验/.test(lowered)
+  if (!invalid) return false
+  return /watermark|seed|background|output_format/.test(lowered)
+}
+
+function newApiImageBody(input: {
+  model: string
+  prompt: string
+  size?: string | undefined
+  sourceImages: CompatibleReferenceImage[]
+  extra: Readonly<Record<string, unknown>>
+  minPixels: number
+}): { body: Record<string, unknown>; optional: string[] } {
+  const size = fitNewApiImageSize(input.size, input.minPixels)
+  const body: Record<string, unknown> = {
+    model: input.model,
+    prompt: input.prompt,
+    ...(size === undefined ? {} : { size }),
+    n: 1,
+    response_format: 'url',
+  }
+  if (input.sourceImages.length > 0) body.image = input.sourceImages.map(toDataUrl)
+  Object.assign(body, input.extra)
+
+  const optional = new Set<string>()
+  // Seedream's relay defaults to a visible "AI generated" mark; videoflow-ai
+  // explicitly disables it unless the channel overrides the value.
+  if (typeof body.watermark !== 'boolean') body.watermark = false
+  optional.add('watermark')
+  if (typeof body.seed === 'number' && Number.isSafeInteger(body.seed)) optional.add('seed')
+  if (body.background === 'transparent') {
+    body.background = 'transparent'
+    body.output_format = 'png'
+    optional.add('background')
+    optional.add('output_format')
+  }
+  return { body, optional: [...optional] }
+}
+
+interface NewApiSubmission {
+  taskId?: string
+  image?: GeneratedCompatibleImage
+}
+
+async function submitNewApiTask(input: NewApiAsyncInput & { prompt: string; sourceImages: CompatibleReferenceImage[] }): Promise<NewApiSubmission> {
+  const platform = input.task.platform?.trim() || NEWAPI_DEFAULT_TASK_PLATFORM
+  const endpoint = newApiEndpoint(input.baseURL, `tasks/${encodeURIComponent(platform)}`)
+  const { body, optional } = newApiImageBody({
+    model: input.model,
+    prompt: input.prompt,
+    size: input.size,
+    sourceImages: input.sourceImages,
+    extra: input.extra,
+    minPixels: input.task.minPixels ?? NEWAPI_MIN_IMAGE_PIXELS,
+  })
+  const send = (payload: Record<string, unknown>): Promise<Response> => guardedFetch('newapi image task submission', input.signal, () => fetch(endpoint, {
+    method: 'POST', redirect: 'error', signal: input.signal,
+    headers: { authorization: `Bearer ${input.apiKey}`, 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }), input.apiKey)
+  let response = await send(body)
+  let text = await readBoundedText(response, ERROR_LIMIT)
+  // Relays that do not know Seedream's optional watermark/transparent fields
+  // reject the whole submission. Drop only those injected fields once, as in
+  // videoflow-ai, instead of failing an otherwise valid request.
+  if (!response.ok && optional.length > 0 && rejectsOptionalNewApiFields(response.status, text)) {
+    const retryBody = Object.fromEntries(Object.entries(body).filter(([key]) => !optional.includes(key)))
+    response = await send(retryBody)
+    text = await readBoundedText(response, ERROR_LIMIT)
+  }
+  if (!response.ok) {
+    const detail = redactSecrets(text, input.apiKey).slice(0, ERROR_LIMIT)
+    throw new NewApiTaskError(`newapi image task submission failed (${String(response.status)}): ${detail}`, isNewApiContentRejection(text))
+  }
+  let payload: unknown
+  try { payload = JSON.parse(text) } catch { throw new Error('newapi image task submission returned invalid JSON') }
+  const taskId = newApiTaskId(payload)
+  if (taskId !== undefined) return { taskId }
+  // A few relays answer the task route synchronously (or a proxy strips the
+  // task layer). Accept the ordinary image envelope instead of failing a
+  // request that already produced the result.
+  const direct = firstImage(payload)
+  if (direct?.b64_json !== undefined) {
+    const data = decodeBase64(direct.b64_json, 'newapi')
+    return { image: { data, mediaType: detectImageMediaType(data) ?? imageMediaType(direct.mime_type) ?? 'image/png' } }
+  }
+  if (direct?.url !== undefined) {
+    return { image: await downloadImage(direct.url, 'newapi', { ...input, acceptSvg: false, signal: input.signal }) }
+  }
+  throw new Error(`newapi image task submission returned no task_id: ${redactSecrets(text, input.apiKey).slice(0, ERROR_LIMIT)}`)
+}
+
+/** First image artifact from `GET /tasks/{id}/artifacts`, skipping video/audio entries. */
+export function parseNewApiArtifacts(payload: unknown): string | undefined {
+  const items = isRecord(payload) && Array.isArray(payload.artifacts)
+    ? payload.artifacts
+    : isRecord(payload) && Array.isArray(payload.data) ? payload.data : undefined
+  if (items === undefined) return undefined
+  for (const item of items) {
+    if (!isRecord(item)) continue
+    const kind = typeof item.type === 'string' ? item.type : typeof item.content_type === 'string' ? item.content_type : ''
+    if (kind.length > 0 && !kind.toLowerCase().includes('image')) continue
+    const url = typeof item.content_url === 'string' && item.content_url.length > 0
+      ? item.content_url
+      : typeof item.url === 'string' && item.url.length > 0 ? item.url : undefined
+    if (url !== undefined) return url
+  }
+  return undefined
+}
+
+async function fetchNewApiArtifact(input: NewApiAsyncInput & { taskId: string; signal: AbortSignal }): Promise<GeneratedCompatibleImage> {
+  const endpoint = newApiEndpoint(input.baseURL, newApiTaskPath(input.taskId, '/artifacts'))
+  const response = await guardedFetch('newapi image task artifacts', input.signal, () => fetch(endpoint, {
+    method: 'GET', redirect: 'error', signal: input.signal,
+    headers: { authorization: `Bearer ${input.apiKey}` },
+  }), input.apiKey)
+  const text = await readBoundedText(response, ERROR_LIMIT)
+  if (!response.ok) throw new Error(`newapi image task artifacts failed (${String(response.status)}): ${redactSecrets(text, input.apiKey).slice(0, ERROR_LIMIT)}`)
+  let payload: unknown
+  try { payload = JSON.parse(text) } catch { throw new Error('newapi image task artifacts returned invalid JSON') }
+  const url = parseNewApiArtifacts(payload)
+  if (url === undefined) throw new Error(`newapi image task ${input.taskId} succeeded but returned no image artifact: ${redactSecrets(text, input.apiKey).slice(0, ERROR_LIMIT)}`)
+  return await downloadImage(url, 'newapi', { ...input, acceptSvg: false, signal: input.signal })
+}
+
+async function pollNewApiTask(input: NewApiAsyncInput & { taskId: string }): Promise<GeneratedCompatibleImage> {
+  const pollIntervalMs = input.pollIntervalMs ?? NEWAPI_POLL_INTERVAL_MS
+  const pollBudgetMs = input.pollBudgetMs ?? NEWAPI_POLL_BUDGET_MS
+  const deadline = Date.now() + pollBudgetMs
+  const watchdog = new AbortController()
+  const deadlineTimer = setTimeout(() => { watchdog.abort(new Error('deadline')) }, pollBudgetMs)
+  deadlineTimer.unref?.()
+  const signal = AbortSignal.any([input.signal, watchdog.signal])
+  const taskId = input.taskId
+  let lastStatus = ''
+  let lastBody = ''
+  const budgetExceeded = (): Error => new Error(`newapi image task ${taskId} did not finish within ${String(Math.round(pollBudgetMs / 1000))} seconds (last status: ${lastStatus.length > 0 ? lastStatus : 'unknown'}${lastBody === '' ? '' : `: ${redactSecrets(lastBody, input.apiKey).slice(0, 512)}`}); 请调大「云端超时」后重试`)
+  try {
+    const endpoint = newApiEndpoint(input.baseURL, newApiTaskPath(taskId))
+    for (;;) {
+      if (Date.now() >= deadline) throw budgetExceeded()
+      const response = await guardedFetch('newapi image task poll', signal, () => fetch(endpoint, {
+        method: 'GET', redirect: 'error', signal,
+        headers: { authorization: `Bearer ${input.apiKey}` },
+      }), input.apiKey)
+      const text = await readBoundedText(response, ERROR_LIMIT)
+      if (!response.ok) throw new Error(`newapi image task poll failed (${String(response.status)}): ${redactSecrets(text, input.apiKey).slice(0, ERROR_LIMIT)}`)
+      let payload: unknown
+      try { payload = JSON.parse(text) } catch { throw new Error('newapi image task poll returned invalid JSON') }
+      lastStatus = newApiTaskStatus(payload)
+      lastBody = text
+      if (NEWAPI_FAILED_STATES.has(lastStatus) || (lastStatus.length === 0 && isRecord(payload) && payload.error !== undefined)) {
+        const detail = newApiFailureDetail(payload, '图片生成失败')
+        const message = `newapi image task ${taskId} failed: ${redactSecrets(detail, input.apiKey).slice(0, ERROR_LIMIT)}`
+        throw new NewApiTaskError(message, isNewApiContentRejection(detail))
+      }
+      if (NEWAPI_SUCCESS_STATES.has(lastStatus)) {
+        // Await inside the watchdog: a slow artifact read or download must not
+        // outlive the task budget.
+        return await fetchNewApiArtifact({ ...input, signal })
+      }
+      await modelScopeDelay(pollIntervalMs, signal)
+    }
+  } catch (error) {
+    if (watchdog.signal.aborted && !input.signal.aborted) throw budgetExceeded()
+    throw error
+  } finally {
+    clearTimeout(deadlineTimer)
+  }
+}
+
+async function runNewApiAsyncTask(input: NewApiAsyncInput): Promise<GeneratedCompatibleImage> {
+  const plans: Array<{ prompt: string; sourceImages: CompatibleReferenceImage[] }> = [
+    { prompt: input.prompt, sourceImages: input.sourceImages },
+  ]
+  if (input.sourceImages.length > 0) plans.push({ prompt: input.prompt, sourceImages: [] })
+  plans.push({ prompt: `${input.prompt}\n\n${NEWAPI_SAFETY_SOFTEN_SUFFIX}`, sourceImages: [] })
+
+  let lastError: unknown
+  for (const [index, plan] of plans.entries()) {
+    try {
+      const submission = await submitNewApiTask({ ...input, prompt: plan.prompt, sourceImages: plan.sourceImages })
+      if (submission.image !== undefined) return submission.image
+      return await pollNewApiTask({ ...input, taskId: submission.taskId ?? '' })
+    } catch (error) {
+      lastError = error
+      const contentRejected = error instanceof NewApiTaskError
+        ? error.contentRejected
+        : error instanceof Error && isNewApiContentRejection(error.message)
+      if (!contentRejected || index === plans.length - 1) throw error
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('newapi image task failed')
 }
 
 function describeModelScopeStatus(status: string): string {

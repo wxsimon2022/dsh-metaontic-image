@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as plugin from '../src/client/index.js'
 import { imageRef } from '../src/client/image-ref.js'
 import { IMAGE_RESULT_NODE_KIND } from '../src/client/image-result-node.js'
+import { IMAGE_GENERATION_ENTRY_ID } from '../src/shared.js'
 
 function snapshotStore<T>(initial: T) {
   let value = initial
@@ -198,6 +199,23 @@ describe('DSH client compatibility', () => {
     expect(harness.legacyBind).not.toHaveBeenCalledWith({ namespace: 'ui-chat' })
     const injectSettingsCard = harness.registrations.get('plugins.bundle.config')
     expect(() => injectSettingsCard?.()).not.toThrow()
+
+    await fiber.dispose()
+  })
+
+  it('binds configForms to this bundle entry id instead of another plugin named image-gen', async () => {
+    const harness = clientHarness({
+      connection: {},
+      remote: { credentials: { describe: vi.fn(), set: vi.fn() } },
+    })
+
+    const fiber = harness.ctx.plugin(plugin)
+    await fiber.await()
+
+    const configForms = harness.ctx.get('configForms') as { get: ReturnType<typeof vi.fn> }
+    expect(IMAGE_GENERATION_ENTRY_ID).toBe('dsh-metaontic-image')
+    expect(configForms.get).toHaveBeenCalledWith(IMAGE_GENERATION_ENTRY_ID)
+    expect(configForms.get).not.toHaveBeenCalledWith('image-gen')
 
     await fiber.dispose()
   })

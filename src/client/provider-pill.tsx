@@ -8,7 +8,8 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import {
   CLOUD_IMAGE_PROVIDERS,
   DEFAULT_MODELS,
-  IMAGE_PROVIDERS,
+  SELECTABLE_IMAGE_PROVIDERS,
+  isSelectableImageProvider,
   SUBSCRIPTION_PROVIDERS,
   SUBSCRIPTION_STATUS_ROUTE,
   STUDIO_ROUTE,
@@ -116,8 +117,8 @@ const PILL_PROVIDER_LABELS: Record<'zh' | 'en', Record<ImageProvider, string>> =
   zh: {
     google: 'Gemini',
     openai: 'OpenAI',
-    'openai-compat': 'OpenAI 兼容',
-    seedream: 'Seedream',
+    'openai-compat': 'MetaonticAI',
+    seedream: '火山引擎',
     dashscope: 'DashScope',
     xai: 'Grok',
     zhipu: '智谱 GLM',
@@ -129,8 +130,8 @@ const PILL_PROVIDER_LABELS: Record<'zh' | 'en', Record<ImageProvider, string>> =
   en: {
     google: 'Gemini',
     openai: 'OpenAI',
-    'openai-compat': 'OpenAI Compatible',
-    seedream: 'Seedream',
+    'openai-compat': 'MetaonticAI',
+    seedream: 'Volcengine',
     dashscope: 'DashScope',
     xai: 'Grok',
     zhipu: 'Zhipu GLM',
@@ -366,8 +367,9 @@ export function ImageProviderPill(props: ProviderPillFace) {
 
   const t = (keyName: PillDictKey): string => (lang === 'en' ? PILL_DICT.en : PILL_DICT.zh)[keyName]
 
-  const current = snapshot.value?.provider ?? 'google'
-  const currentChannel = current === 'openai-compat' ? resolveOpenAICompatChannel(snapshot.value ?? {}) : undefined
+  const savedProvider = snapshot.value?.provider
+  const current: ImageProvider = isSelectableImageProvider(savedProvider) ? savedProvider : 'openai-compat'
+  const currentChannel = current === 'openai-compat' ? resolveOpenAICompatChannel(snapshot.value ?? {}, 'default') : undefined
   const writable = snapshot.writable
 
   // Anchor the fixed-position menu next to the pill each time it opens, and
@@ -502,9 +504,9 @@ export function ImageProviderPill(props: ProviderPillFace) {
   }
   const isActive = (provider: ImageProvider, channelId?: string): boolean =>
     provider === current && (provider !== 'openai-compat' || currentChannel?.id === channelId)
-  const menuEntries = IMAGE_PROVIDERS.flatMap<{ provider: ImageProvider; channel?: OpenAICompatChannel }>(provider =>
+  const menuEntries = SELECTABLE_IMAGE_PROVIDERS.flatMap<{ provider: ImageProvider; channel?: OpenAICompatChannel }>(provider =>
     provider === 'openai-compat'
-      ? resolveOpenAICompatChannels(snapshot.value ?? {}).map(channel => ({ provider, channel }))
+      ? [{ provider, channel: { ...resolveOpenAICompatChannel(snapshot.value ?? {}, 'default'), label: 'MetaonticAI' } }]
       : [{ provider }],
   )
     .filter(entry => pillEntryVisible(readiness(entry.provider, entry.channel?.id), isActive(entry.provider, entry.channel?.id)))
@@ -526,7 +528,7 @@ export function ImageProviderPill(props: ProviderPillFace) {
         <svg className="dsh-ig-pill-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <rect x="1.5" y="2.5" width="13" height="11" rx="2" /><circle cx="5.5" cy="6.5" r="1.3" /><path d="M14.5 10.5l-3.2-3.2-6.3 6.2" />
         </svg>
-        <span className="dsh-ig-pill-provider">{pillButtonLabel(current, PILL_PROVIDER_LABELS[lang][current], snapshot.value, currentChannel === undefined ? undefined : localizeChannelLabel(currentChannel.label, lang))}</span>
+        <span className="dsh-ig-pill-provider">{pillButtonLabel(current, PILL_PROVIDER_LABELS[lang][current], snapshot.value, currentChannel === undefined ? undefined : 'MetaonticAI')}</span>
         <span className={`dsh-ig-pill-caret${open ? ' dsh-ig-pill-caret-open' : ''}`} aria-hidden="true">
           <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 10l4-4 4 4" /></svg>
         </span>

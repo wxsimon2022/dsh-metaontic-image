@@ -214,12 +214,12 @@ describe('workbench channel model discovery', () => {
     const config = {
       provider: 'openai-compat',
       openaiCompatBaseURL: RELAY,
-      openaiCompatKeyRef: 'DSH_IMAGE_GEN_OPENAI_COMPAT_KEY',
+      openaiCompatKeyRef: 'DSH_METAONTIC_AI_API_KEY',
       openaiCompatModels: ['flux-pro-1.1'],
       openaiCompatChannels: [],
     } as Config
     await primeChannelModels(keyCtx('sk-relay'), config, {
-      id: 'default', label: '', keyRef: 'DSH_IMAGE_GEN_OPENAI_COMPAT_KEY', baseURL: RELAY,
+      id: 'default', label: '', keyRef: 'DSH_METAONTIC_AI_API_KEY', baseURL: RELAY,
       model: 'flux-pro-1.1', models: ['flux-pro-1.1'],
     } as any)
     // The flat row is rebuilt from the flat fields, so its catalog lands there.

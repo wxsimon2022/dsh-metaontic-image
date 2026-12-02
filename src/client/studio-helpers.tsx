@@ -80,6 +80,7 @@ export function localizeQualityOptions(options: Array<{ value: string; label: st
 
 /** The host labels Studio providers in Chinese; channel names the user typed pass through. */
 export function studioProfileLabel(profile: Pick<StudioProviderProfile, 'provider' | 'channel' | 'label'>, lang: 'zh' | 'en'): string {
+  if (profile.provider === 'seedream' && profile.label === '火山引擎') return lang === 'en' ? 'Volcengine' : profile.label
   if (profile.channel !== undefined) return localizeChannelLabel(profile.label, lang)
   return lang === 'en' ? PROVIDER_ENGLISH_NAMES[profile.provider] : profile.label
 }

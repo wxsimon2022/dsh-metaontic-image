@@ -13,6 +13,7 @@ import {
   DEFAULT_ZHIPU_BASE_URL,
   IMAGE_PROVIDERS,
   isSubscriptionProvider,
+  isSelectableImageProvider,
   TEST_CONNECTION_ROUTE,
   type CloudImageProvider,
 } from './shared.js'
@@ -375,6 +376,9 @@ export async function serveTestConnection(req: IncomingMessage, res: ServerRespo
     return jsonError(res, 400, 'invalid-channel')
   }
   const channel = typeof rawChannel === 'string' ? rawChannel.trim() : undefined
+  if (deps.config().desktopDriversOnly && (!isSelectableImageProvider(active) || (channel !== undefined && channel !== 'default'))) {
+    return jsonError(res, 400, 'unsupported-provider')
+  }
   const requestConfig = (): Config => active === 'openai-compat' ? withOpenAICompatChannel(deps.config(), channel) : deps.config()
 
   if (action === 'models') {

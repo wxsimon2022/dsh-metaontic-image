@@ -28,12 +28,16 @@ import {
   DEFAULT_BASE_URLS,
   DEFAULT_CLOUD_TIMEOUT_MS,
   DEFAULT_COMFYUI_TIMEOUT_MS,
+  DEFAULT_OPENAI_COMPAT_CHANNEL_ID,
   DEFAULT_MODELS,
   IMAGE_GENERATION_ENTRY_ID,
   IMAGE_GENERATION_NAMESPACE,
   IMAGE_PROVIDERS,
+  SELECTABLE_IMAGE_PROVIDERS,
+  isSelectableImageProvider,
   IMAGE_ROUTE,
   MAX_COMFYUI_WORKFLOW_BYTES,
+  METAONTIC_AI_BASE_URL,
   STUDIO_ROUTE,
   SUBSCRIPTION_LOGIN_ROUTE,
   SUBSCRIPTION_PROVIDERS,
@@ -42,12 +46,11 @@ import {
   activeComfyUIWorkflow,
   cloudCredentialRef,
   isSubscriptionProvider,
-  openAICompatKeyRef,
   resolveComfyUIWorkflows,
   resolveOpenAICompatChannels,
   resolveOpenAICompatModels,
+  seedreamModelOptions,
   uniqueComfyUIWorkflowName,
-  localizeChannelLabel,
   type CloudImageProvider,
   type ComfyUIWorkflowEntry,
   type OpenAICompatChannel,
@@ -114,8 +117,8 @@ interface ImageSettings {
   openaiCompatQualityOptions?: string[]
   openaiCompatExtraBody?: Record<string, unknown>
   openaiCompatEditSizeMode?: 'auto' | 'selected'
-  /** Edit-request shape for the openai-compat relay (#41); see src/config.ts. `modelscopeAsync` also switches generation to the async task flow (#140). */
-  openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync'
+  /** Edit-request shape for the openai-compat relay (#41); see src/config.ts. Async formats also switch generation to a task flow. */
+  openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync' | 'newapiAsync'
   /** Extra JSON fields merged into the JSON edit body; ignored in multipart mode. */
   openaiCompatEditExtra?: Record<string, unknown>
   seedreamBaseURL?: string
@@ -564,8 +567,8 @@ interface ProviderRowState {
   workflows: ComfyUIWorkflowEntry[]
   activeWorkflow: string
   timeoutSeconds: number
-  /** openai-compat only: edits request shape (#41). `modelscopeAsync` also switches generation to the async task flow (#140). Other rows keep the default. */
-  editFormat: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync'
+  /** openai-compat only: edits request shape (#41). `modelscopeAsync`/`newapiAsync` also switch generation to an async task flow. Other rows keep the default. */
+  editFormat: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync' | 'newapiAsync'
   /** openai-compat only: extra JSON fields for the JSON edit body, as user text. */
   editExtraText: string
   sizeTableText: string
@@ -674,21 +677,39 @@ function editExtraTextOf(value: Record<string, unknown> | undefined): string {
 
 /** Persisted or selected edit-format value → row state; unknown values fall back to standard multipart. */
 function parseEditFormat(value: string | undefined): ProviderRowState['editFormat'] {
-  return value === 'jsonImageUrlArray' || value === 'formReferenceImages' || value === 'siliconflowJson' || value === 'modelscopeAsync' ? value : 'multipart'
+  return value === 'jsonImageUrlArray' || value === 'formReferenceImages' || value === 'siliconflowJson' || value === 'modelscopeAsync' || value === 'newapiAsync' ? value : 'multipart'
 }
 
 function compatChannelRowKey(channelId: string): `openai-compat:${string}` {
   return `openai-compat:${channelId}`
 }
 
+/** MetaonticAI's Seedream models are offered before the live model list arrives. */
+function metaonticModelOptions(baseURL: string): string[] {
+  try {
+    return new URL(baseURL).hostname === 'ai.bileego.com'
+      ? seedreamModelOptions().map(option => option.value)
+      : []
+  } catch {
+    return []
+  }
+}
+
 function compatRowFields(channel: OpenAICompatChannel): Partial<ProviderRowState> {
+  const baseURL = channel.baseURL.trim() || (channel.id === DEFAULT_OPENAI_COMPAT_CHANNEL_ID ? METAONTIC_AI_BASE_URL : '')
+  const seededModels = metaonticModelOptions(baseURL)
+  const model = channel.model.trim() || seededModels[0] || ''
+  const models = resolveOpenAICompatModels({
+    openaiCompatModel: model,
+    openaiCompatModels: channel.models !== undefined && channel.models.length > 0 ? channel.models : seededModels,
+  })
   return {
     label: channel.label,
-    model: channel.model,
-    models: resolveOpenAICompatModels({ openaiCompatModel: channel.model, openaiCompatModels: channel.models ?? [] }),
+    model,
+    models,
     supportsGif: channel.supportsGif === true,
     editModel: channel.editModel ?? '',
-    baseURL: channel.baseURL,
+    baseURL,
     editFormat: parseEditFormat(channel.editFormat),
     editExtraText: editExtraTextOf(channel.editExtra),
     sizeTableText: editExtraTextOf(channel.sizes),
@@ -696,6 +717,7 @@ function compatRowFields(channel: OpenAICompatChannel): Partial<ProviderRowState
     qualityOptionsText: (channel.qualityOptions !== undefined && channel.qualityOptions.length > 0 ? channel.qualityOptions : DEFAULT_COMPAT_QUALITIES).join(', '),
     generateExtraText: editExtraTextOf(channel.extraBody),
     editSizeMode: channel.editSizeMode === 'selected' ? 'selected' : 'auto',
+    modelOptions: seededModels,
   }
 }
 
@@ -719,6 +741,7 @@ function rowsFromSettings(value: ImageSettings | undefined): ProviderRows {
         outputFormat: value?.seedreamOutputFormat === 'png' ? 'png' : 'jpeg',
         watermark: value?.seedreamWatermark !== false,
         background: value?.seedreamBackground === 'transparent' ? 'transparent' : 'opaque',
+        modelOptions: seedreamModelOptions().map(option => option.value),
       } : {}),
     }
   }
@@ -729,6 +752,10 @@ function rowsFromSettings(value: ImageSettings | undefined): ProviderRows {
 }
 
 /** Edit each provider independently, pick an explicit default, and verify keys inline. */
+function displayedProvider(provider: Provider | undefined): Provider {
+  return isSelectableImageProvider(provider) ? provider : 'openai-compat'
+}
+
 export function ImageGenerationSettingsCard(props: SettingsCardProps) {
   // Always open: DSH renders this card inside the plugin's own page, so the
   // old click-to-expand header (and the card chrome around the fields) is gone
@@ -740,7 +767,7 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
   const state = settingsState(snapshot, health)
   const settingsWritable = state === 'ready'
   const [lang, setLang] = useState(() => (props.locale?.getSnapshot?.()?.active?.startsWith('en') ? 'en' : 'zh'))
-  const [defaultProvider, setDefaultProvider] = useState<Provider>(() => props.scope.getSnapshot().value?.provider ?? 'google')
+  const [defaultProvider, setDefaultProvider] = useState<Provider>(() => displayedProvider(props.scope.getSnapshot().value?.provider))
   const [providerMessage, setProviderMessage] = useState('')
   const [providerMessageIsError, setProviderMessageIsError] = useState(false)
   const [cloudTimeoutSeconds, setCloudTimeoutSeconds] = useState(() => (props.scope.getSnapshot().value?.cloudTimeoutMs ?? DEFAULT_CLOUD_TIMEOUT_MS) / 1000)
@@ -940,7 +967,7 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
 
   useEffect(() => {
     const value = snapshot.value
-    setDefaultProvider(value?.provider ?? 'google')
+    setDefaultProvider(displayedProvider(value?.provider))
     setCloudTimeoutSeconds((value?.cloudTimeoutMs ?? DEFAULT_CLOUD_TIMEOUT_MS) / 1000)
     setSaveToWorkspace(value?.saveToWorkspace ?? true)
     setWorkspaceFolder(value?.workspaceFolder ?? 'dsh-metaontic-image')
@@ -968,6 +995,10 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
             outputFormat: value?.seedreamOutputFormat === 'png' ? 'png' : 'jpeg',
             watermark: value?.seedreamWatermark !== false,
             background: value?.seedreamBackground === 'transparent' ? 'transparent' : 'opaque',
+            modelOptions: [...new Set([
+              ...seedreamModelOptions().map(option => option.value),
+              ...current[provider].modelOptions,
+            ])],
           } : {}),
         }
       }
@@ -1021,7 +1052,7 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
     setDefaultProvider(provider)
     setProviderMessage(''); setProviderMessageIsError(false)
     void saveSetting('provider', provider).catch((cause: unknown) => {
-      setDefaultProvider(snapshot.value?.provider ?? 'google')
+      setDefaultProvider(displayedProvider(snapshot.value?.provider))
       setProviderMessage(cause instanceof Error ? cause.message : String(cause))
       setProviderMessageIsError(true)
     })
@@ -1083,6 +1114,7 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
         const sizeTable = provider === 'openai' || provider === 'openai-compat' ? parseSizeTable(row.sizeTableText, t('sizeTableInvalid')) : {}
         const generateExtra = provider === 'openai-compat' ? parseExtraFields(row.generateExtraText, t('editExtraInvalid')) : {}
         if (provider === 'openai') for (const tiers of Object.values(sizeTable)) for (const size of Object.values(tiers)) validateOfficialSize(row.model, size)
+        if (provider === 'openai-compat' && row.model.trim().length === 0 && metaonticModelOptions(row.baseURL).length > 0) throw new Error(t('modelRequired'))
         await saveSetting(modelFieldOf(provider), row.model)
         await saveSetting(baseURLFieldOf(provider), row.baseURL)
         if (provider === 'google') await saveSetting('googleNative', row.googleNative)
@@ -1125,59 +1157,7 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
     }
   }
 
-  const addCompatChannel = (): void => {
-    const id = `channel-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
-    const label = `OpenAI 兼容 ${compatChannels.length + 2}`
-    const channel: OpenAICompatChannel = {
-      id,
-      label,
-      keyRef: openAICompatKeyRef(id),
-      baseURL: '',
-      model: '',
-      models: [],
-      qualityOptions: [...DEFAULT_COMPAT_QUALITIES],
-    }
-    setCompatChannels(current => [...current, channel])
-    setRows(current => ({
-      ...current,
-      [compatChannelRowKey(id)]: { ...emptyProviderRow(), ...compatRowFields(channel), expanded: true },
-    }))
-  }
 
-  const removeCompatChannel = async (channel: OpenAICompatChannel): Promise<void> => {
-    if (!window.confirm(t('removeChannelConfirm', { label: channel.label }))) return
-    const target = compatChannelRowKey(channel.id)
-    const persisted = snapshot.value?.openaiCompatChannels?.some(entry => entry.id === channel.id) === true
-    if (!persisted) {
-      setCompatChannels(current => current.filter(entry => entry.id !== channel.id))
-      setRows(current => {
-        const next = { ...current }
-        delete next[target]
-        return next
-      })
-      return
-    }
-    let removed = false
-    updateRow(target, { saving: true, message: '', messageIsError: false })
-    try {
-      const nextChannels = compatChannels.filter(entry => entry.id !== channel.id)
-      await saveSetting('openaiCompatChannels', nextChannels)
-      if (snapshot.value?.openaiCompatActiveChannel === channel.id) await saveSetting('openaiCompatActiveChannel', 'default')
-      removed = true
-      setCompatChannels(nextChannels)
-      setRows(current => {
-        const next = { ...current }
-        delete next[target]
-        return next
-      })
-    } catch (cause) {
-      updateRow(target, { message: cause instanceof Error ? cause.message : String(cause), messageIsError: true })
-    } finally {
-      if (!removed) updateRow(target, { saving: false })
-    }
-  }
-
-  /** These actions use host settings, so drafts must be saved before making a request. */
   const providerActionBlockMessage = (provider: Provider, channel?: OpenAICompatChannel): string | undefined => {
     const target = channel === undefined ? provider : compatChannelRowKey(channel.id)
     const row = rows[target]!
@@ -1238,10 +1218,19 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
       const payload = await response.json() as { ok: boolean; models?: unknown; reason?: string; message?: string }
       if (payload.ok && Array.isArray(payload.models)) {
         const models = payload.models.filter((id): id is string => typeof id === 'string')
-        updateRow(target, {
-          modelOptions: models,
-          modelFetchMessage: models.length > 0 ? t('modelsFound', { n: String(models.length) }) : t('modelsNone'),
-          modelFetchIsError: models.length === 0,
+        setRows(current => {
+          const existing = current[target]!
+          const seededModels = provider === 'seedream' || metaonticModelOptions(existing.baseURL).length > 0
+            ? seedreamModelOptions().map(option => option.value)
+            : []
+          const modelOptions = [...new Set([...seededModels, ...models])]
+          return { ...current, [target]: {
+            ...existing,
+            modelOptions,
+            ...(provider === 'openai-compat' && models.length === 1 && !existing.model.trim() ? { model: models[0]! } : {}),
+            modelFetchMessage: models.length > 0 ? t('modelsFound', { n: String(models.length) }) : t('modelsNone'),
+            modelFetchIsError: models.length === 0,
+          } }
         })
       } else if (payload.reason === 'missing-key') {
         updateRow(target, { modelFetchMessage: t('badgeMissing'), modelFetchIsError: true })
@@ -1507,6 +1496,7 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
                   }}
                   list={modelListId}
                   required={provider !== 'openai-compat'}
+                  placeholder={provider === 'openai-compat' ? t('selectMetaonticModel') : undefined}
                   disabled={!settingsWritable}
                 />
                 <datalist id={modelListId}>
@@ -1583,8 +1573,9 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
                 <option value="jsonImageUrlArray">{t('editFormatJsonImageUrlArray')}</option>
                 <option value="formReferenceImages">{t('editFormatFormReferenceImages')}</option>
                 <option value="siliconflowJson">{t('editFormatSiliconFlow')}</option>
+                <option value="newapiAsync">{t('editFormatNewApiAsync')}</option>
               </select>
-              <span className="dsh-ig-hint">{t(editFormat === 'siliconflowJson' ? 'editFormatSiliconFlowHint' : editFormat === 'modelscopeAsync' ? 'editFormatModelScopeHint' : 'editFormatHint')}</span>
+              <span className="dsh-ig-hint">{t(editFormat === 'siliconflowJson' ? 'editFormatSiliconFlowHint' : editFormat === 'modelscopeAsync' ? 'editFormatModelScopeHint' : editFormat === 'newapiAsync' ? 'editFormatNewApiHint' : 'editFormatHint')}</span>
             </label>
           ) : null}
           {provider === 'seedream' ? (
@@ -1655,7 +1646,7 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
               </label>
             </>
           ) : null}
-          {provider === 'openai-compat' && (editFormat === 'jsonImageUrlArray' || editFormat === 'qwenJson' || editFormat === 'siliconflowJson' || editFormat === 'modelscopeAsync') ? (
+          {provider === 'openai-compat' && (editFormat === 'jsonImageUrlArray' || editFormat === 'qwenJson' || editFormat === 'siliconflowJson' || editFormat === 'modelscopeAsync' || editFormat === 'newapiAsync') ? (
             <>
             {editFormat === 'jsonImageUrlArray' ? (
             <label className="dsh-ig-field">
@@ -1819,7 +1810,7 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
   const renderProviderRow = (provider: Provider) => {
     const row = rows[provider]
     const badge = badgeOf(provider)
-    const label = provider === 'openai-compat' && row.label.trim().length > 0 ? row.label.trim() : providerLabels[provider]
+    const label = providerLabels[provider]
     return (
       <div key={provider} className="dsh-ig-provider-row">
         <div className="dsh-ig-provider-head-row">
@@ -1830,35 +1821,13 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 6l4 4 4-4"/></svg>
             </span>
           </button>
-          {provider === 'openai-compat' ? <button type="button" className="dsh-ig-btn-secondary dsh-ig-channel-add" title={t('addCompatChannel')} aria-label={t('addCompatChannel')} onClick={addCompatChannel} disabled={!settingsWritable}>
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
-          </button> : null}
+
         </div>
         {row.expanded ? (provider === 'comfyui' ? renderComfyUIBody() : isSubscriptionProvider(provider) ? renderSubscriptionBody(provider) : renderCloudBody(provider)) : null}
       </div>
     )
   }
 
-  const renderCompatChannelRow = (channel: OpenAICompatChannel) => {
-    const target = compatChannelRowKey(channel.id)
-    const row = rows[target]!
-    const badge = badgeOf('openai-compat', channel)
-    return (
-      <div key={target} className="dsh-ig-provider-row dsh-ig-compat-channel-row">
-        <div className="dsh-ig-provider-head-row">
-          <button type="button" className="dsh-ig-provider-head" aria-expanded={row.expanded} onClick={() => { updateRow(target, { expanded: !row.expanded }) }}>
-            <span className="dsh-ig-provider-name">{localizeChannelLabel(channel.label, lang === 'en' ? 'en' : 'zh')}</span>
-            <span className={badge.className} title={badge.text}><span className="dsh-ig-badge-dot" aria-hidden="true" />{badge.text}</span>
-            <span className={`dsh-ig-provider-chevron ${row.expanded ? 'dsh-ig-provider-chevron-open' : ''}`} aria-hidden="true">
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 6l4 4 4-4"/></svg>
-            </span>
-          </button>
-          <button type="button" className="dsh-ig-btn-secondary dsh-ig-btn-danger" disabled={row.saving || !settingsWritable} onClick={() => { void removeCompatChannel(channel) }}>{t('removeChannel')}</button>
-        </div>
-        {row.expanded ? renderCloudBody('openai-compat', channel) : null}
-      </div>
-    )
-  }
 
   return (
     <li className="dsh-ig-card">
@@ -1873,7 +1842,7 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
           <div className="dsh-ig-field">
             <span className="dsh-ig-label">{t('defaultProvider')}</span>
             <div className="dsh-ig-radios" role="radiogroup" aria-label={t('defaultProvider')}>
-              {IMAGE_PROVIDERS.map(provider => (
+              {SELECTABLE_IMAGE_PROVIDERS.map(provider => (
                 <label key={provider} className={`dsh-ig-radio${defaultProvider === provider ? ' dsh-ig-radio-checked' : ''}`}>
                   <input
                     type="radio"
@@ -1904,10 +1873,7 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
             {cloudTimeoutMessage.length > 0 ? <span className="dsh-ig-status dsh-ig-status-error" role="status">{cloudTimeoutMessage}</span> : null}
           </label>
           <div className="dsh-ig-providers">
-            {IMAGE_PROVIDERS.flatMap(provider => [
-              renderProviderRow(provider),
-              ...(provider === 'openai-compat' ? compatChannels.map(channel => renderCompatChannelRow(channel)) : []),
-            ])}
+            {SELECTABLE_IMAGE_PROVIDERS.map(renderProviderRow)}
           </div>
           <div className="dsh-ig-section">
             <span className="dsh-ig-section-title">{t('workspaceSection')}</span>

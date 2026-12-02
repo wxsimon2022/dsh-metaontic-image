@@ -48,6 +48,14 @@ export function compatEditFormat(config: Config): CompatEditFormat {
     // ModelScope API-Inference only runs image jobs as async tasks (#140), so
     // its official address selects the task flow without a settings choice.
     if (official && url.hostname === 'api-inference.modelscope.cn') return 'modelscopeAsync'
+    // MetaonticAI exposes Seedream behind New API's task endpoints; the
+    // synchronous /images/generations relay rejects these models. Other
+    // models on the same host keep their ordinary contract, so the model name
+    // has to establish the protocol here.
+    const models = [config.openaiCompatModel, config.openaiCompatEditModel]
+      .map(model => model?.trim() ?? '')
+      .filter(model => model.length > 0)
+    if (official && url.hostname === 'ai.bileego.com' && models.length > 0 && models.every(model => /seedream/i.test(model))) return 'newapiAsync'
   } catch { /* Custom relays can select the protocol explicitly. */ }
   const contract = officialContract(config, 'edit')
   if (contract === 'sensenova') return 'jsonImageUrlArray'
@@ -57,6 +65,10 @@ export function compatEditFormat(config: Config): CompatEditFormat {
 
 export function compatWatermarkField(config: Config, mode: Mode = 'generate'): WatermarkField | undefined {
   if (officialContract(config, mode) !== undefined) return 'watermark'
+  // New API task submissions send `watermark` as a normal Seedream field.
+  // Expose the workbench control even when the channel has no extras yet; the
+  // transport itself defaults it to off.
+  if (compatEditFormat(config) === 'newapiAsync') return 'watermark'
   if (mode === 'generate') return configuredField(config.openaiCompatExtraBody)
   // EditExtra is only forwarded by JSON edits; generation extras cannot establish edit support.
   return compatEditFormat(config) === 'jsonImageUrlArray' ? configuredField(config.openaiCompatEditExtra) : undefined

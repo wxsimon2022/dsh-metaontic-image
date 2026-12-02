@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { studioProfile } from '../src/studio.js'
-import { DEFAULT_MODELS } from '../src/shared.js'
+import { DEFAULT_MODELS, SEEDREAM_MODELS } from '../src/shared.js'
 import { comfyUIWorkflowWrites, pillButtonLabel, pillEntryVisible, pillModelOf, pillModelOptionsOf, pillVisible } from '../src/client/provider-pill.js'
 
 describe('composer provider pill visibility (opt-in)', () => {
@@ -26,6 +26,10 @@ describe('composer provider pill model choices', () => {
     expect(pillModelOptionsOf('google', { googleModel: 'gemini-3.1-flash-image' })).toEqual([])
     expect(pillModelOptionsOf('openai', { openaiModel: 'gpt-image-2' })).toEqual([])
     expect(pillModelOptionsOf('dashscope', { dashscopeModel: 'qwen-image-3.0' })).toEqual([])
+  })
+
+  it('lists both supported Seedream models in the composer pill', () => {
+    expect(pillModelOptionsOf('seedream', {}, undefined, studioProfile({}, 'seedream', true))).toEqual(SEEDREAM_MODELS)
   })
 
   it('merges discovered models with the saved model and keeps channel choices separate', () => {

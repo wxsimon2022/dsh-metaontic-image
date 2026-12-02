@@ -9,6 +9,7 @@ import { channelPollsTask } from '../src/studio.js'
 import { compatEditFormat } from '../src/watermark.js'
 
 const MODELSCOPE = 'https://api-inference.modelscope.cn/v1'
+const METAONTIC = 'https://ai.bileego.com/v1'
 
 describe('ModelScope detection by base URL', () => {
   it('selects the async task flow for the official address', () => {
@@ -36,5 +37,26 @@ describe('ModelScope detection by base URL', () => {
     expect(channelPollsTask(modelscope, { provider: 'openai-compat' })).toBe(true)
     expect(channelPollsTask({ openaiCompatBaseURL: 'https://relay.example/v1' } as Config, { provider: 'openai-compat' })).toBe(false)
     expect(channelPollsTask(modelscope, { provider: 'seedream' })).toBe(false)
+  })
+
+  it('selects the New API task flow for MetaonticAI', () => {
+    for (const baseURL of [METAONTIC, `${METAONTIC}/`]) {
+      expect(compatEditFormat({ openaiCompatBaseURL: baseURL, openaiCompatModel: 'doubao-seedream-5-5-261028' } as Config), baseURL).toBe('newapiAsync')
+    }
+    const config = { provider: 'openai-compat', openaiCompatBaseURL: METAONTIC, openaiCompatModel: 'doubao-seedream-5-5-261028' } as Config
+    expect(resolveProvider(config)).toMatchObject({ provider: 'openai-compat', editFormat: 'newapiAsync' })
+    expect(channelPollsTask(config, { provider: 'openai-compat' })).toBe(true)
+  })
+
+  it('does not mistake look-alike MetaonticAI addresses for the task flow', () => {
+    for (const baseURL of [
+      'http://ai.bileego.com/v1',
+      'https://ai.bileego.com:8443/v1',
+      'https://ai.bileego.com/v2',
+      'https://ai.bileego.com.evil.example/v1',
+    ]) {
+      expect(compatEditFormat({ openaiCompatBaseURL: baseURL, openaiCompatModel: 'doubao-seedream-5-5-261028' } as Config), baseURL).toBe('multipart')
+    }
+    expect(compatEditFormat({ openaiCompatBaseURL: METAONTIC, openaiCompatModel: 'gpt-image-1.5-max' } as Config)).toBe('multipart')
   })
 })

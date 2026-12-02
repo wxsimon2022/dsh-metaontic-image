@@ -2,4 +2,6 @@
     - id: dsh-metaontic-image
       name: dsh-metaontic-image
       config:
-        provider: google
+        provider: openai-compat
+        openaiCompatLabel: MetaonticAI
+        openaiCompatBaseURL: https://ai.bileego.com/v1

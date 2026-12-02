@@ -16,13 +16,48 @@ import {
   DEFAULT_XAI_MODEL,
   DEFAULT_ZHIPU_BASE_URL,
   DEFAULT_ZHIPU_MODEL,
-  migrateOpenAICompatConfig,
+  resolveDesktopDriverConfig,
   resolveProvider,
   selectComfyUIWorkflow,
   withOpenAICompatChannel,
   withProviderOverrides,
 } from '../src/config.js'
 import { mergeComfyUIPrompt, resolveComfyUIWorkflows, resolveOpenAICompatChannel, resolveOpenAICompatChannels, resolveOpenAICompatModels, uniqueComfyUIWorkflowName } from '../src/shared.js'
+
+it('uses MetaonticAI as the new plugin default and exposes only its default channel', () => {
+  const source: Config = {
+    provider: 'google',
+    openaiCompatActiveChannel: 'old-relay',
+    openaiCompatChannels: [{ id: 'old-relay', label: 'Old relay', keyRef: 'old-key', baseURL: 'https://relay.example/v1', model: 'old-model' }],
+  }
+  const effective = resolveDesktopDriverConfig(source)
+  expect(effective.provider).toBe('openai-compat')
+  expect(resolveOpenAICompatChannel(effective)).toMatchObject({
+    id: 'default',
+    baseURL: 'https://ai.bileego.com/v1',
+    keyRef: 'DSH_METAONTIC_AI_API_KEY',
+    model: 'doubao-seedream-5-0-pro-260628',
+    models: ['doubao-seedream-5-0-pro-260628', 'doubao-seedream-5-5-261028'],
+  })
+  expect(source.openaiCompatChannels).toHaveLength(1)
+  expect(resolveDesktopDriverConfig({ ...source, provider: 'seedream' }).provider).toBe('seedream')
+})
+
+it('keeps a configured MetaonticAI model while adding both supported choices', () => {
+  const effective = resolveDesktopDriverConfig({
+    provider: 'openai-compat',
+    openaiCompatBaseURL: 'https://ai.bileego.com/v1',
+    openaiCompatModel: 'doubao-seedream-5-5-261028',
+    openaiCompatModels: ['doubao-seedream-5-5-261028'],
+  })
+  expect(resolveProvider(effective)).toMatchObject({
+    provider: 'openai-compat',
+    baseURL: 'https://ai.bileego.com/v1',
+    model: 'doubao-seedream-5-5-261028',
+    editFormat: 'newapiAsync',
+  })
+  expect(effective.openaiCompatModels).toEqual(['doubao-seedream-5-5-261028'])
+})
 
 /** DSH 0.1.7 resolves `.volatile()` schema fields to boxes; unwrap for assertions. */
 function unwrap<T extends Record<string, unknown>>(value: T): T {
@@ -108,7 +143,7 @@ describe('openai-compat provider', () => {
   it('resolves the compat profile with its dedicated credential ref', () => {
     expect(resolveProvider({ provider: 'openai-compat', openaiCompatBaseURL: 'https://relay.example.com/v1', openaiCompatModel: 'flux-pro-1.1' })).toEqual({
       provider: 'openai-compat',
-      apiKeyEnv: 'DSH_IMAGE_GEN_OPENAI_COMPAT_KEY',
+      apiKeyEnv: 'DSH_METAONTIC_AI_API_KEY',
       baseURL: 'https://relay.example.com/v1',
       model: 'flux-pro-1.1',
       imageSize: '1024x1024',
@@ -173,7 +208,7 @@ describe('openai-compat provider', () => {
       }],
     }
     expect(resolveOpenAICompatChannels(config)).toMatchObject([
-      { id: 'default', label: 'Legacy relay', keyRef: 'DSH_IMAGE_GEN_OPENAI_COMPAT_KEY', baseURL: 'https://legacy.example/v1', model: 'legacy-model' },
+      { id: 'default', label: 'Legacy relay', keyRef: 'DSH_METAONTIC_AI_API_KEY', baseURL: 'https://legacy.example/v1', model: 'legacy-model' },
       { id: 'relay-b', label: 'Relay B', keyRef: 'DSH_IMAGE_GEN_OPENAI_COMPAT_KEY_RELAY_B', baseURL: 'https://relay-b.example/v1', model: 'relay-b-model' },
     ])
     const scoped = withOpenAICompatChannel(config, 'relay-b')
@@ -248,53 +283,12 @@ describe('xai and zhipu providers', () => {
     expect(resolveProvider(config)).toMatchObject({ provider: 'zhipu', model: 'glm-image-test' })
   })
 
-  it('validates both providers through the schema with their defaults', () => {
-    const xai = unwrap(Config({ provider: 'xai' }))
-    expect(xai.xaiBaseURL).toBe(DEFAULT_XAI_BASE_URL)
-    expect(xai.xaiModel).toBe(DEFAULT_XAI_MODEL)
-    const zhipu = unwrap(Config({ provider: 'zhipu' }))
-    expect(zhipu.zhipuBaseURL).toBe(DEFAULT_ZHIPU_BASE_URL)
-    expect(zhipu.zhipuModel).toBe(DEFAULT_ZHIPU_MODEL)
-  })
 })
 
-describe('openai-compat migration', () => {
-  it('moves a legacy relay base URL into the compat row and re-points the default provider', () => {
-    const migrated = migrateOpenAICompatConfig({
-      provider: 'openai',
-      openaiBaseURL: 'https://relay.example.com/v1',
-      openaiModel: 'flux-pro-1.1',
-    })
-    expect(migrated).toMatchObject({
-      provider: 'openai-compat',
-      openaiBaseURL: DEFAULT_OPENAI_BASE_URL,
-      openaiCompatBaseURL: 'https://relay.example.com/v1',
-      openaiCompatModel: 'flux-pro-1.1',
-      openaiCompatModels: ['flux-pro-1.1'],
-    })
-  })
-
-  it('keeps the official row and other providers untouched', () => {
-    const official = { provider: 'openai', openaiBaseURL: DEFAULT_OPENAI_BASE_URL, openaiModel: 'gpt-image-2' }
-    expect(migrateOpenAICompatConfig(official)).toBe(official)
-    const google = { provider: 'google' }
-    expect(migrateOpenAICompatConfig(google)).toBe(google)
-  })
-
-  it('never overwrites an existing compat configuration', () => {
-    const config = { provider: 'openai', openaiBaseURL: 'https://old-relay.example.com/v1', openaiCompatBaseURL: 'https://new-relay.example.com/v1', openaiCompatModel: 'qwen-image' }
-    expect(migrateOpenAICompatConfig(config)).toBe(config)
-  })
-
-  it('migrates relay settings without hijacking a non-OpenAI default provider', () => {
-    const migrated = migrateOpenAICompatConfig({ provider: 'google', openaiBaseURL: 'https://relay.example.com/v1', openaiModel: 'flux-pro-1.1' })
-    expect(migrated).toMatchObject({
-      provider: 'google',
-      openaiCompatBaseURL: 'https://relay.example.com/v1',
-      openaiCompatModel: 'flux-pro-1.1',
-      openaiCompatModels: ['flux-pro-1.1'],
-    })
-  })
+it('limits the native settings schema to the two drivers', () => {
+  expect(unwrap(Config({})).provider).toBe('openai-compat')
+  expect(unwrap(Config({ provider: 'seedream' })).provider).toBe('seedream')
+  expect(() => Config({ provider: 'google' })).toThrow()
 })
 
 describe('ComfyUI workflow resolution', () => {
@@ -423,7 +417,7 @@ describe('Config Schema validation', () => {
     expect(unwrap(Config({})).googleNative).toBe(false)
     const enabled = Config({ googleNative: true })
     expect(enabled.googleNative).toHaveProperty('get')
-    expect(resolveProvider(unwrap(enabled))).toMatchObject({ provider: 'google', native: true })
+    expect(resolveProvider({ ...unwrap(enabled), provider: 'google' })).toMatchObject({ provider: 'google', native: true })
   })
 
   it('exposes the opt-in composer pill as a live settings field', () => {
@@ -440,32 +434,7 @@ describe('Config Schema validation', () => {
     expect(unwrap(configured).tldrawLicenseKey).toBe('tldraw-abc123')
   })
 
-  it('validates provider: dashscope without rejection', () => {
-    const validated = unwrap(Config({ provider: 'dashscope' }))
-    expect(validated.provider).toBe('dashscope')
-    expect(validated.dashscopeModel).toBe(DEFAULT_DASHSCOPE_MODEL)
-    expect(validated.dashscopeEndpoint).toBe(DEFAULT_DASHSCOPE_ENDPOINT)
-  })
-
-  it('validates provider: comfyui and applies local defaults', () => {
-    const validated = unwrap(Config({ provider: 'comfyui' }))
-    expect(validated.provider).toBe('comfyui')
-    expect(validated.comfyuiBaseURL).toBe(DEFAULT_COMFYUI_BASE_URL)
-    expect(validated.comfyuiTimeoutMs).toBe(DEFAULT_COMFYUI_TIMEOUT_MS)
-    expect(validated.comfyuiWorkflows).toEqual([])
-    expect(validated.comfyuiActiveWorkflow).toBe('')
-  })
-
-  it('round-trips named workflows through the schema, defaulting blank presets', () => {
-    const validated = unwrap(Config({
-      provider: 'comfyui',
-      comfyuiWorkflows: [{ name: 'a.json', json: '{}' }, { name: 'b.json', json: '{}', presetPrompt: 'masterpiece' }],
-      comfyuiActiveWorkflow: 'a.json',
-    }))
-    expect(validated.comfyuiWorkflows).toEqual([
-      { name: 'a.json', json: '{}', presetPrompt: '' },
-      { name: 'b.json', json: '{}', presetPrompt: 'masterpiece' },
-    ])
-    expect(validated.comfyuiActiveWorkflow).toBe('a.json')
+  it.each(['dashscope', 'comfyui'])('rejects the removed driver %s at configuration time', provider => {
+    expect(() => Config({ provider })).toThrow()
   })
 })

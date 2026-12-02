@@ -75,23 +75,6 @@ function toolByName(tools: ToolDefinition[], name: string): ToolDefinition {
 }
 
 describe('image tool registration', () => {
-  it('routes native Google generation, batch generation and edits through the configured protocol', async () => {
-    const { ctx, tools } = harnessContext()
-    const fetchMock = vi.fn(async () => Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: 'iVBORw0KGgo=', mimeType: 'image/png' } }] } }] }))
-    vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, { provider: 'google', googleNative: true, googleEndpoint: 'https://relay.example/v1beta', googleModel: 'gemini-3-pro-image', saveToWorkspace: false })
-    const exec = { signal: new AbortController().signal } as never
-    await toolByName(tools, 'generate_image').execute({ prompt: 'one' }, exec)
-    await toolByName(tools, 'generate_images').execute({ prompts: ['two', 'three'], image_size: '2K', aspect_ratio: '16:9' }, exec)
-    vi.mocked(ctx.attachments.readImage).mockResolvedValue({ data: new Uint8Array([137, 80, 78, 71]), ref: attachment('source') } as never)
-    await toolByName(tools, 'edit_image').execute({ prompt: 'edit' }, execWithUserImages('source'))
-    expect(fetchMock).toHaveBeenCalledTimes(4)
-    const calls = fetchMock.mock.calls as unknown as Array<[string, RequestInit]>
-    expect(calls.every(([url]) => url === 'https://relay.example/v1beta/models/gemini-3-pro-image:generateContent')).toBe(true)
-    expect(calls.map(([, init]) => JSON.parse(String(init.body)).contents[0].parts.at(-1))).toEqual([{ text: 'one' }, { text: 'two' }, { text: 'three' }, { text: 'edit' }])
-    expect(JSON.parse(String(calls[1]![1].body)).generationConfig.imageConfig).toEqual({ aspectRatio: '16:9', imageSize: '2K' })
-    expect(JSON.parse(String(calls[3]![1].body)).contents[0].parts[0].inlineData).toBeDefined()
-  })
 
   it('forwards compatible quality and generation extras through single, batch and edit tools', async () => {
     const { ctx, tools } = harnessContext()
@@ -135,38 +118,6 @@ describe('image tool registration', () => {
     vi.unstubAllGlobals()
   })
 
-  it('routes a named compat channel with its own credential and returns its channel id', async () => {
-    const { ctx, tools } = harnessContext()
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: [{ b64_json: 'iVBORw0KGgo=' }] }), { headers: { 'content-type': 'application/json' } }))
-    vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, {
-      provider: 'openai-compat',
-      openaiCompatBaseURL: 'https://legacy.example/v1',
-      openaiCompatModel: 'legacy-model',
-      openaiCompatChannels: [{
-        id: 'relay-b', label: 'Relay B', keyRef: '', baseURL: 'https://relay-b.example/v1', model: 'relay-b-model',
-        models: ['relay-b-model'], quality: 'high', extraBody: { watermark: false },
-      }],
-      saveToWorkspace: false,
-    })
-
-    const result = await toolByName(tools, 'generate_image').execute(
-      { prompt: 'one', channel: 'relay-b' },
-      { signal: new AbortController().signal } as never,
-    ) as { channel?: string }
-    expect(result.channel).toBe('relay-b')
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-    expect(url).toBe('https://relay-b.example/v1/images/generations')
-    expect(init.headers).toMatchObject({ authorization: 'Bearer test-key' })
-    expect(JSON.parse(String(init.body))).toEqual({ model: 'relay-b-model', prompt: 'one', size: '1024x1024', quality: 'high', watermark: false })
-    expect(JSON.stringify(vi.mocked(ctx.credentials.resolve).mock.calls)).toContain('DSH_IMAGE_GEN_OPENAI_COMPAT_KEY_RELAY_B')
-    await expect(toolByName(tools, 'generate_image').execute(
-      { prompt: 'one', channel: 'missing' },
-      { signal: new AbortController().signal } as never,
-    )).rejects.toThrow('Unknown OpenAI-compatible channel')
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-  })
 
   it('switches both chat tools to the ModelScope async flow when the channel selects that format (#140)', async () => {
     vi.useFakeTimers()
@@ -308,41 +259,6 @@ describe('image tool registration', () => {
     }
   })
 
-  it('does not apply the cloud timeout to ComfyUI conversation generation', async () => {
-    vi.useFakeTimers()
-    try {
-      const { ctx, tools } = harnessContext()
-      let historySignal: AbortSignal | null | undefined
-      let started!: () => void
-      const polling = new Promise<void>(resolve => { started = resolve })
-      vi.stubGlobal('fetch', vi.fn()
-        .mockResolvedValueOnce(new Response(JSON.stringify({ prompt_id: 'job-1' }), { status: 200 }))
-        .mockImplementationOnce((_url: unknown, init?: RequestInit) => new Promise<Response>((_, reject) => {
-          historySignal = init?.signal
-          started()
-          historySignal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
-        })))
-      apply(ctx, {
-        provider: 'comfyui',
-        comfyuiWorkflowJson: JSON.stringify({ 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } } }),
-        cloudTimeoutMs: 5_000, comfyuiTimeoutMs: 10_000, saveToWorkspace: false,
-      })
-
-      const executing = toolByName(tools, 'generate_image').execute(
-        { prompt: 'a portrait' },
-        { signal: new AbortController().signal } as never,
-      )
-      const rejection = expect(executing).rejects.toThrow('ComfyUI generation timed out after 10000 ms')
-      await polling
-      await vi.advanceTimersByTimeAsync(5_000)
-      expect(historySignal?.aborted).toBe(false)
-      await vi.advanceTimersByTimeAsync(5_000)
-      await rejection
-    } finally {
-      vi.clearAllTimers()
-      vi.useRealTimers()
-    }
-  })
 
   beforeEach(() => { vi.clearAllMocks() })
   afterEach(() => { vi.unstubAllGlobals() })
@@ -356,7 +272,7 @@ describe('image tool registration', () => {
     expect(owner).toBe(ctx)
     expect(ns).toBe('image-generation')
     expect((schema as { toJSON?(): unknown }).toJSON).toBeTypeOf('function')
-    expect(entry).toMatchObject({ provider: 'google', saveToWorkspace: false })
+    expect(entry).toMatchObject({ provider: 'openai-compat', saveToWorkspace: false })
     expect(hooks.setSource).toBeTypeOf('function')
     expect(hooks.onChange).toBeTypeOf('function')
     // setSource must rewire the live config the tools read through.
@@ -377,9 +293,9 @@ describe('image tool registration', () => {
 
   it('registers every tool without a webServer and mounts no routes', async () => {
     const { ctx, tools } = harnessContext({ webServer: false })
-    apply(ctx, { provider: 'google', googleNative: true, googleEndpoint: 'https://relay.example/v1beta', googleModel: 'gemini-3-pro-image', saveToWorkspace: false })
+    apply(ctx, { provider: 'openai-compat', openaiCompatModel: 'gpt-image-1', saveToWorkspace: false })
     expect(tools.map(tool => tool.name)).toEqual(['canvas_state', 'view_canvas', 'generate_image', 'generate_images', 'edit_image', 'decompose_image_layers', 'find_inspiration'])
-    const fetchMock = vi.fn(async () => Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: 'iVBORw0KGgo=', mimeType: 'image/png' } }] } }] }))
+    const fetchMock = vi.fn(async () => Response.json({ data: [{ b64_json: 'iVBORw0KGgo=' }] }))
     vi.stubGlobal('fetch', fetchMock)
     await toolByName(tools, 'generate_image').execute({ prompt: 'one' }, { signal: new AbortController().signal } as never)
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -474,305 +390,16 @@ describe('image tool registration', () => {
     expect(edit.description).toContain('call edit_image immediately with prompt only')
   })
 
-  it('routes ComfyUI generation without resolving an API credential', async () => {
-    const { ctx, tools } = harnessContext()
-    vi.stubGlobal('fetch', vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ prompt_id: 'job-1' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        'job-1': {
-          status: { status_str: 'success', completed: true },
-          outputs: { save: { images: [{ filename: 'final.png', subfolder: '', type: 'output' }] } },
-        },
-      }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/png' } })))
-    apply(ctx, {
-      provider: 'comfyui',
-      comfyuiWorkflowJson: JSON.stringify({ 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } } }),
-      comfyuiWorkflowName: 'portrait.json',
-      saveToWorkspace: false,
-    })
 
-    const value = await toolByName(tools, 'generate_image').execute(
-      { prompt: 'a portrait' },
-      { signal: new AbortController().signal } as never,
-    ) as { provider: string; model: string; attachment: ImageAttachmentRef }
 
-    expect(value).toMatchObject({ provider: 'comfyui', model: 'portrait.json', attachment: attachment('sha256:saved-image') })
-    expect(ctx.credentials.resolve).not.toHaveBeenCalled()
-  })
 
-  it('runs the ComfyUI workflow named by the call instead of the active one', async () => {
-    const { ctx, tools } = harnessContext()
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ prompt_id: 'job-1' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        'job-1': {
-          status: { status_str: 'success', completed: true },
-          outputs: { save: { images: [{ filename: 'final.png', subfolder: '', type: 'output' }] } },
-        },
-      }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/png' } }))
-    vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, {
-      provider: 'comfyui',
-      comfyuiWorkflows: [
-        { name: 'gen.json', json: JSON.stringify({ 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } } }) },
-        { name: 'alt.json', json: JSON.stringify({ 6: { class_type: 'CLIPTextEncode', inputs: { text: 'ALT {{prompt}}' } } }) },
-      ],
-      comfyuiActiveWorkflow: 'gen.json',
-      saveToWorkspace: false,
-    })
 
-    const value = await toolByName(tools, 'generate_image').execute(
-      { prompt: 'a portrait', workflow: 'alt.json' },
-      { signal: new AbortController().signal } as never,
-    ) as { provider: string; model: string }
 
-    const submitted = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body)) as { prompt: { 6: { inputs: { text: string } } } }
-    expect(submitted.prompt[6].inputs.text).toBe('ALT a portrait')
-    expect(value.model).toBe('alt.json')
-    expect(ctx.credentials.resolve).not.toHaveBeenCalled()
-  })
 
-  it('tells the model when a ComfyUI workflow cannot take the requested size (#97)', async () => {
-    const { ctx, tools } = harnessContext()
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ prompt_id: 'job-1' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        'job-1': { status: { status_str: 'success', completed: true }, outputs: { save: { images: [{ filename: 'final.png', subfolder: '', type: 'output' }] } } },
-      }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/png' } }))
-    vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, {
-      provider: 'comfyui',
-      comfyuiWorkflows: [{ name: 'fixed.json', json: JSON.stringify({ 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } } }) }],
-      comfyuiActiveWorkflow: 'fixed.json',
-      saveToWorkspace: false,
-    })
 
-    const generate = toolByName(tools, 'generate_image')
-    const args = { prompt: 'a portrait', aspect_ratio: '16:9' }
-    const value = await generate.execute(args, { signal: new AbortController().signal } as never) as { notice?: string }
 
-    expect(value.notice).toContain('the requested 16:9 was not applied')
-    const rendered = (generate.output as { render: (a: unknown, v: unknown) => { type: string; text?: string }[] }).render(args, value)
-    expect(rendered[0]?.text).toContain('sets its own frame size')
-  })
 
-  it('injects the requested aspect ratio into ComfyUI width and height placeholders', async () => {
-    const { ctx, tools } = harnessContext()
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ prompt_id: 'job-1' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        'job-1': { status: { status_str: 'success', completed: true }, outputs: { save: { images: [{ filename: 'final.png', subfolder: '', type: 'output' }] } } },
-      }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/png' } }))
-    vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, {
-      provider: 'comfyui',
-      comfyuiWorkflows: [{ name: 'sized.json', json: JSON.stringify({
-        5: { class_type: 'EmptyLatentImage', inputs: { width: '{{width}}', height: '{{height}}' } },
-        6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } },
-      }) }],
-      comfyuiActiveWorkflow: 'sized.json',
-      saveToWorkspace: false,
-    })
 
-    const value = await toolByName(tools, 'generate_image').execute(
-      { prompt: 'a portrait', aspect_ratio: '9:16' },
-      { signal: new AbortController().signal } as never,
-    ) as { notice?: string }
-
-    const submitted = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body)) as { prompt: { 5: { inputs: { width: number; height: number } } } }
-    expect(submitted.prompt[5].inputs).toEqual({ width: 768, height: 1344 })
-    expect(value.notice).toBeUndefined()
-  })
-
-  it('prepends the workflow preset before the user prompt on ComfyUI calls', async () => {
-    const { ctx, tools } = harnessContext()
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ prompt_id: 'job-1' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        'job-1': {
-          status: { status_str: 'success', completed: true },
-          outputs: { save: { images: [{ filename: 'final.png', subfolder: '', type: 'output' }] } },
-        },
-      }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/png' } }))
-    vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, {
-      provider: 'comfyui',
-      comfyuiWorkflows: [
-        { name: 'gen.json', json: JSON.stringify({ 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } } }), presetPrompt: 'masterpiece, best quality, ' },
-      ],
-      comfyuiActiveWorkflow: 'gen.json',
-      saveToWorkspace: false,
-    })
-
-    await toolByName(tools, 'generate_image').execute(
-      { prompt: 'a portrait' },
-      { signal: new AbortController().signal } as never,
-    )
-
-    const submitted = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body)) as { prompt: { 6: { inputs: { text: string } } } }
-    expect(submitted.prompt[6].inputs.text).toBe('masterpiece, best quality, a portrait')
-  })
-
-  it('omits the separator entirely when the workflow has no preset', async () => {
-    const { ctx, tools } = harnessContext()
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ prompt_id: 'job-1' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        'job-1': {
-          status: { status_str: 'success', completed: true },
-          outputs: { save: { images: [{ filename: 'final.png', subfolder: '', type: 'output' }] } },
-        },
-      }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/png' } }))
-    vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, {
-      provider: 'comfyui',
-      comfyuiWorkflows: [
-        { name: 'gen.json', json: JSON.stringify({ 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } } }), presetPrompt: '' },
-      ],
-      comfyuiActiveWorkflow: 'gen.json',
-      saveToWorkspace: false,
-    })
-
-    await toolByName(tools, 'generate_image').execute(
-      { prompt: 'a portrait' },
-      { signal: new AbortController().signal } as never,
-    )
-
-    const submitted = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body)) as { prompt: { 6: { inputs: { text: string } } } }
-    expect(submitted.prompt[6].inputs.text).toBe('a portrait')
-  })
-
-  it('uses the active ComfyUI workflow when the call does not name one', async () => {
-    const { ctx, tools } = harnessContext()
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ prompt_id: 'job-1' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        'job-1': {
-          status: { status_str: 'success', completed: true },
-          outputs: { save: { images: [{ filename: 'final.png', subfolder: '', type: 'output' }] } },
-        },
-      }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/png' } }))
-    vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, {
-      provider: 'comfyui',
-      comfyuiWorkflows: [
-        { name: 'gen.json', json: JSON.stringify({ 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } } }) },
-        { name: 'alt.json', json: JSON.stringify({ 6: { class_type: 'CLIPTextEncode', inputs: { text: 'ALT {{prompt}}' } } }) },
-      ],
-      comfyuiActiveWorkflow: 'alt.json',
-      saveToWorkspace: false,
-    })
-
-    const value = await toolByName(tools, 'generate_image').execute(
-      { prompt: 'a portrait' },
-      { signal: new AbortController().signal } as never,
-    ) as { model: string }
-
-    const submitted = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body)) as { prompt: { 6: { inputs: { text: string } } } }
-    expect(submitted.prompt[6].inputs.text).toBe('ALT a portrait')
-    expect(value.model).toBe('alt.json')
-  })
-
-  it('lists configured ComfyUI workflows when the call names an unknown one', async () => {
-    const { ctx, tools } = harnessContext()
-    const fetchMock = vi.fn()
-    vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, {
-      provider: 'comfyui',
-      comfyuiWorkflows: [
-        { name: 'gen.json', json: JSON.stringify({ 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } } }) },
-        { name: 'img2img.json', json: JSON.stringify({
-          1: { class_type: 'LoadImage', inputs: { image: '{{image}}' } },
-          6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } },
-        }) },
-      ],
-      saveToWorkspace: false,
-    })
-
-    await expect(toolByName(tools, 'generate_image').execute(
-      { prompt: 'a portrait', workflow: 'missing.json' },
-      { signal: new AbortController().signal } as never,
-    )).rejects.toThrow('No ComfyUI workflow named "missing.json" is configured. Available workflows: gen.json, img2img.json.')
-    expect(fetchMock).not.toHaveBeenCalled()
-    expect(ctx.credentials.resolve).not.toHaveBeenCalled()
-  })
-
-  it('fails clearly before image lookup when ComfyUI editing is requested', async () => {
-    const { ctx, tools } = harnessContext()
-    apply(ctx, { provider: 'comfyui', saveToWorkspace: false })
-
-    await expect(toolByName(tools, 'edit_image').execute(
-      { prompt: 'restyle it' },
-      { signal: new AbortController().signal } as never,
-    )).rejects.toThrow('edit_image requires an active DSH agent session')
-    expect(ctx.credentials.resolve).not.toHaveBeenCalled()
-  })
-
-  it('routes ComfyUI editing through upload and the imported workflow', async () => {
-    const { ctx, tools } = harnessContext()
-    vi.mocked(ctx.attachments.readImage).mockResolvedValue({
-      ref: { mediaType: 'image/png', attachmentId: 'sha256:source-image' as ImageAttachmentRef['attachmentId'], bytes: 3, width: 4, height: 4 },
-      data: new Uint8Array([1, 2, 3]),
-    } as never)
-    vi.stubGlobal('fetch', vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ name: 'source.png', subfolder: '' }), { status: 200, headers: { 'content-type': 'application/json' } }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ prompt_id: 'job-1' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        'job-1': {
-          status: { status_str: 'success', completed: true },
-          outputs: { save: { images: [{ filename: 'final.png', subfolder: '', type: 'output' }] } },
-        },
-      }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(new Uint8Array([7, 8, 9]), { status: 200, headers: { 'content-type': 'image/png' } })))
-    apply(ctx, {
-      provider: 'comfyui',
-      comfyuiWorkflowJson: JSON.stringify({
-        1: { class_type: 'LoadImage', inputs: { image: '{{image}}' } },
-        6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } },
-      }),
-      comfyuiWorkflowName: 'img2img.json',
-      saveToWorkspace: false,
-    })
-
-    const value = await toolByName(tools, 'edit_image').execute(
-      { prompt: 'restyle it' },
-      execWithUserImages('sha256:source-image'),
-    ) as { provider: string; model: string; attachment: ImageAttachmentRef; seed?: number }
-
-    expect(value).toMatchObject({ provider: 'comfyui', model: 'img2img.json', attachment: attachment('sha256:saved-image') })
-    expect(value.seed).toBeTypeOf('number')
-    expect(ctx.credentials.resolve).not.toHaveBeenCalled()
-  })
-
-  it('rejects ComfyUI editing whose image count does not match the workflow before uploading', async () => {
-    const { ctx, tools } = harnessContext()
-    vi.mocked(ctx.attachments.readImage).mockResolvedValue({
-      ref: { mediaType: 'image/png', attachmentId: 'sha256:a' as ImageAttachmentRef['attachmentId'], bytes: 1, width: 2, height: 2 },
-      data: new Uint8Array([1]),
-    } as never)
-    const fetchMock = vi.fn()
-    vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, {
-      provider: 'comfyui',
-      comfyuiWorkflowJson: JSON.stringify({ 1: { class_type: 'LoadImage', inputs: { image: '{{image}}' } }, 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } } }),
-      comfyuiWorkflowName: 'img2img.json',
-      saveToWorkspace: false,
-    })
-
-    await expect(toolByName(tools, 'edit_image').execute(
-      { prompt: 'restyle it' },
-      execWithUserImages('sha256:a', 'sha256:b'),
-    )).rejects.toThrow('this call has 2 source image(s); pass exactly 1')
-    expect(fetchMock).not.toHaveBeenCalled()
-    expect(ctx.credentials.resolve).not.toHaveBeenCalled()
-  })
 
   it.each([
     ['missing', undefined],
@@ -783,12 +410,12 @@ describe('image tool registration', () => {
     vi.mocked(ctx.credentials.resolve).mockResolvedValue(resolveValue as never)
     const fetchMock = vi.fn(() => { throw new Error('fetch must not be called') })
     vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, { provider: 'google', saveToWorkspace: false })
+    apply(ctx, { provider: 'openai-compat', openaiCompatModel: 'gpt-image-1', saveToWorkspace: false })
 
     await expect(toolByName(tools, 'generate_image').execute(
       { prompt: 'a portrait' },
       { signal: new AbortController().signal } as never,
-    )).rejects.toThrow('generate_image requires the Google Gemini API key; configure it in Settings > Plugins > Image generation.')
+    )).rejects.toThrow('generate_image requires the OpenAI Compatible API key; configure it in Settings > Plugins > Image generation.')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -801,61 +428,42 @@ describe('image tool registration', () => {
     vi.mocked(ctx.credentials.resolve).mockResolvedValue(undefined as never)
     const fetchMock = vi.fn(() => { throw new Error('fetch must not be called') })
     vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, { provider: 'openai', saveToWorkspace: false })
+    apply(ctx, { provider: 'openai-compat', openaiCompatModel: 'gpt-image-1', saveToWorkspace: false })
 
     await expect(toolByName(tools, 'edit_image').execute(
       { prompt: 'restyle it' },
       execWithUserImages('sha256:source-image'),
-    )).rejects.toThrow('edit_image requires the OpenAI API key; configure it in Settings > Plugins > Image generation.')
+    )).rejects.toThrow('edit_image requires the OpenAI Compatible API key; configure it in Settings > Plugins > Image generation.')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('routes subscription edit_image through the subscription channel with a clear not-logged-in error', async () => {
-    const { ctx, tools } = harnessContext()
-    vi.mocked(ctx.attachments.readImage).mockResolvedValue({
-      ref: { mediaType: 'image/png', attachmentId: 'sha256:a' as ImageAttachmentRef['attachmentId'], bytes: 1, width: 2, height: 2 },
-      data: new Uint8Array([1]),
-    } as never)
-    // Every credential ref resolves empty: the subscription blob is absent,
-    // so the call must fail with the login hint, not an API-key hint.
-    vi.mocked(ctx.credentials.resolve).mockResolvedValue(undefined as never)
-    const fetchMock = vi.fn(() => { throw new Error('fetch must not be called') })
-    vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, { provider: 'chatgpt-sub', saveToWorkspace: false })
-
-    await expect(toolByName(tools, 'edit_image').execute(
-      { prompt: 'restyle it' },
-      execWithUserImages('sha256:source-image'),
-    )).rejects.toThrow('ChatGPT 订阅 未登录')
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
 
   it('still generates after trimming a credential stored with surrounding whitespace', async () => {
     const { ctx, tools } = harnessContext()
     vi.mocked(ctx.credentials.resolve).mockResolvedValue({ value: '  sk-live-key  ' } as never)
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      output_image: { data: Buffer.from('fake').toString('base64'), mime_type: 'image/jpeg' },
+      data: [{ b64_json: Buffer.from('fake').toString('base64') }],
     }), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, { provider: 'google', saveToWorkspace: false })
+    apply(ctx, { provider: 'openai-compat', openaiCompatModel: 'gpt-image-1', saveToWorkspace: false })
 
     const value = await toolByName(tools, 'generate_image').execute(
       { prompt: 'a portrait' },
       { signal: new AbortController().signal } as never,
     ) as { provider: string }
-    expect(value.provider).toBe('google')
+    expect(value.provider).toBe('openai-compat')
     const headers = (fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.headers as Record<string, string>
-    expect(headers['x-goog-api-key']).toBe('sk-live-key')
+    expect(headers.authorization).toBe('Bearer sk-live-key')
   })
 
   it('generates a batch sequentially and isolates per-item failures', async () => {
     const { ctx, tools } = harnessContext()
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ output_image: { data: Buffer.from('one').toString('base64'), mime_type: 'image/jpeg' } }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ output_image: { data: Buffer.from('two').toString('base64'), mime_type: 'image/jpeg' } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ b64_json: Buffer.from('one').toString('base64') }] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ b64_json: Buffer.from('two').toString('base64') }] }), { status: 200 }))
       .mockResolvedValueOnce(new Response('boom', { status: 500 }))
     vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, { provider: 'google', saveToWorkspace: false })
+    apply(ctx, { provider: 'openai-compat', openaiCompatModel: 'gpt-image-1', saveToWorkspace: false })
 
     const value = await toolByName(tools, 'generate_images').execute(
       { prompts: ['first prompt', 'second prompt', 'third prompt'] },
@@ -864,7 +472,7 @@ describe('image tool registration', () => {
     expect(value.images).toHaveLength(2)
     expect(value.images.map(image => image.prompt)).toEqual(['first prompt', 'second prompt'])
     for (const image of value.images) {
-      expect(image.provider).toBe('google')
+      expect(image.provider).toBe('openai-compat')
       expect(image.attachment.attachmentId).toContain('sha256:')
     }
     expect(value.failures).toEqual([{ index: 2, prompt: 'third prompt', error: expect.stringContaining('500') }])
@@ -941,31 +549,31 @@ describe('image tool registration', () => {
     const { ctx, tools } = harnessContext()
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
-      const body = url.includes('openai')
+      const body = url.includes('bileego.com')
         ? { data: [{ b64_json: Buffer.from('fake').toString('base64') }] }
-        : { output_image: { data: Buffer.from('fake').toString('base64'), mime_type: 'image/jpeg' } }
+        : { data: [{ b64_json: Buffer.from('fake').toString('base64') }] }
       return new Response(JSON.stringify(body), { status: 200 })
     })
     vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, { provider: 'google', saveToWorkspace: false })
+    apply(ctx, { provider: 'seedream', saveToWorkspace: false })
 
     const value = await toolByName(tools, 'generate_image').execute(
-      { prompt: 'a portrait', provider: 'openai', model: 'gpt-image-1.5-max' },
+      { prompt: 'a portrait', provider: 'openai-compat', model: 'gpt-image-1.5-max' },
       { signal: new AbortController().signal } as never,
     ) as { provider: string; model: string }
 
-    expect(value).toMatchObject({ provider: 'openai', model: 'gpt-image-1.5-max' })
+    expect(value).toMatchObject({ provider: 'openai-compat', model: 'gpt-image-1.5-max' })
     const url = String(fetchMock.mock.calls[0]?.[0])
     const body = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body)) as { model: string }
-    expect(url).toBe('https://api.openai.com/v1/images/generations')
+    expect(url).toBe('https://ai.bileego.com/v1/images/generations')
     expect(body.model).toBe('gpt-image-1.5-max')
     // The default provider in settings stays untouched for later calls.
     const next = await toolByName(tools, 'generate_image').execute(
       { prompt: 'a portrait' },
       { signal: new AbortController().signal } as never,
     ) as { provider: string }
-    expect(next.provider).toBe('google')
-    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('https://generativelanguage.googleapis.com')
+    expect(next.provider).toBe('seedream')
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('ark.cn-beijing.volces.com')
   })
 
   it('rejects an unknown provider override with the supported list before any request', async () => {
@@ -982,33 +590,6 @@ describe('image tool registration', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('routes a per-call ComfyUI provider override to the configured workflow', async () => {
-    const { ctx, tools } = harnessContext()
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ prompt_id: 'job-1' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        'job-1': {
-          status: { status_str: 'success', completed: true },
-          outputs: { save: { images: [{ filename: 'final.png', subfolder: '', type: 'output' }] } },
-        },
-      }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/png' } }))
-    vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, {
-      provider: 'google',
-      comfyuiWorkflowJson: JSON.stringify({ 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } } }),
-      comfyuiWorkflowName: 'portrait.json',
-      saveToWorkspace: false,
-    })
-
-    const value = await toolByName(tools, 'generate_image').execute(
-      { prompt: 'a portrait', provider: 'comfyui' },
-      { signal: new AbortController().signal } as never,
-    ) as { provider: string; model: string }
-
-    expect(value).toMatchObject({ provider: 'comfyui', model: 'portrait.json' })
-    expect(ctx.credentials.resolve).not.toHaveBeenCalled()
-  })
 })
 
 describe('GIF output through the conversation tools', () => {
@@ -1034,7 +615,7 @@ describe('GIF output through the conversation tools', () => {
     const { ctx, tools } = harnessContext()
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, { provider: 'google', saveToWorkspace: false })
+    apply(ctx, { provider: 'seedream', saveToWorkspace: false })
     for (const args of [{ output_format: 'gif' }, { output_format: 'svg', frame_count: 4 }]) {
       await expect(toolByName(tools, 'generate_image').execute({ prompt: 'wave', ...args }, exec())).rejects.toThrow('only supported with provider=openai or openai-compat')
     }
@@ -1234,18 +815,6 @@ describe('GIF output through the conversation tools', () => {
     expect(texts.filter(text => text.startsWith('Generated one SVG document')).map(text => text.split('\nImage prompt: ')[1])).toEqual(['one', 'two'])
   })
 
-  it('checks an official GIF frame size by the per-frame contract and forwards the GIF fields', async () => {
-    const { ctx, tools } = harnessContext()
-    const fetchMock = vi.fn(async () => gifResponse())
-    vi.stubGlobal('fetch', fetchMock)
-    apply(ctx, { provider: 'openai', openaiModel: 'gpt-image-2', saveToWorkspace: false })
-    await toolByName(tools, 'generate_image').execute({ prompt: 'wave', output_format: 'gif', frame_count: 2, size: '768x768' }, exec())
-    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ model: 'gpt-image-2', prompt: 'wave', size: '768x768', output_format: 'gif', frame_count: 2 })
-    await expect(toolByName(tools, 'generate_image').execute({ prompt: 'wave', output_format: 'gif', size: '1000x1000' }, exec())).rejects.toThrow('16 的倍数')
-    await expect(toolByName(tools, 'generate_image').execute({ prompt: 'wave', size: '768x768' }, exec())).rejects.toThrow('尺寸')
-    await expect(toolByName(tools, 'generate_image').execute({ prompt: 'wave', frame_count: 4 }, exec())).rejects.toThrow('output_format=gif')
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-  })
 
   it('treats a single-frame GIF as a still image and fills the animation summary for every GIF in a batch', async () => {
     const { ctx, tools } = harnessContext()
@@ -1433,25 +1002,12 @@ describe('GIF output through the conversation tools', () => {
       const { ctx, tools } = harnessContext()
       const fetchMock = vi.fn()
       vi.stubGlobal('fetch', fetchMock)
-      apply(ctx, { provider: 'google', saveToWorkspace: false })
+      apply(ctx, { provider: 'seedream', saveToWorkspace: false })
       sourceImage(ctx)
       await expect(toolByName(tools, 'edit_image').execute({ prompt: 'wave', output_format: 'gif' }, editExec())).rejects.toThrow('only supported with provider=openai or openai-compat')
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
-    it('checks an official GIF frame size by the per-frame contract', async () => {
-      const { ctx, tools } = harnessContext()
-      const fetchMock = vi.fn(async () => gifResponse())
-      vi.stubGlobal('fetch', fetchMock)
-      apply(ctx, { provider: 'openai', openaiModel: 'gpt-image-2', saveToWorkspace: false })
-      sourceImage(ctx)
-      await toolByName(tools, 'edit_image').execute({ prompt: 'wave', output_format: 'gif', frame_count: 2, size: '768x768' }, editExec())
-      expect(formOf(fetchMock, 0).get('size')).toBe('768x768')
-      expect(formOf(fetchMock, 0).getAll('frame_count')).toEqual(['2'])
-      await expect(toolByName(tools, 'edit_image').execute({ prompt: 'wave', output_format: 'gif', size: '1000x1000' }, editExec())).rejects.toThrow('16 的倍数')
-      await expect(toolByName(tools, 'edit_image').execute({ prompt: 'wave', frame_count: 4 }, editExec())).rejects.toThrow('output_format=gif')
-      expect(fetchMock).toHaveBeenCalledTimes(1)
-    })
 
     it('reports the animation of an edited GIF like a generated one', () => {
       const { ctx, tools } = harnessContext()

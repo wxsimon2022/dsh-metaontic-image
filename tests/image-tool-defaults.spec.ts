@@ -1,7 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply } from '../src/index.js'
-import { SubscriptionManager } from '../src/subscription.js'
 import { imageToolContext } from '../src/image-tool-context.js'
 
 function harness() {
@@ -50,9 +49,9 @@ describe('image tool defaults and placeholders', () => {
     expect(context!.text()).toContain('relay-edit')
     expect(context!.text()).not.toContain('relay.example')
     expect(context!.text()).not.toContain('offline-test-key')
-    h.config.provider = 'chatgpt-sub'
-    expect(context!.text()).toContain('chatgpt-sub')
-    expect(context!.text()).toContain('image_size')
+    h.config.provider = 'seedream'
+    expect(context!.text()).toContain('default provider: seedream')
+    expect(context!.text()).not.toContain('chatgpt-sub')
     expect(context!.text()).not.toContain('relay-generate')
     h.resolveCredential.mockResolvedValue(undefined)
     h.credentialListeners.get('credentials/reference-updated')!()
@@ -92,16 +91,6 @@ describe('image tool defaults and placeholders', () => {
     for (const dispose of h.promptDisposers) dispose()
     expect(h.contexts).toHaveLength(0)
   })
-  it('cleans size placeholders for subscription generation, batch and edits', async () => {
-    const generate = vi.spyOn(SubscriptionManager.prototype, 'generate').mockResolvedValue([{ b64_json: 'iVBORw0KGgo=' }])
-    const h = harness()
-    const args = { prompt: 'boat', provider: 'chatgpt-sub', size: '  ', aspect_ratio: '1:1' }
-    await h.tool('generate_image').execute(args, h.exec)
-    await h.tool('generate_images').execute({ ...args, prompts: ['one', 'two'] }, h.exec)
-    await h.tool('edit_image').execute(args, h.exec)
-    expect(generate).toHaveBeenCalledTimes(4)
-    expect(generate.mock.calls.every(([call]) => call.size === '1024x1024')).toBe(true)
-  })
   it('keeps the configured provider, omits blank size/quality and selects the edit model only for edits', async () => {
     const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json({ data: [{ b64_json: 'iVBORw0KGgo=' }] }))
     vi.stubGlobal('fetch', fetchMock)
@@ -114,11 +103,13 @@ describe('image tool defaults and placeholders', () => {
     await h.tool('edit_image').execute({ prompt: 'boat', model: 'explicit-edit' }, h.exec)
     expect((fetchMock.mock.calls[2]![1]!.body as FormData).get('model')).toBe('explicit-edit')
   })
-  it('preserves explicit provider overrides and real unsupported parameter errors', async () => {
-    vi.spyOn(SubscriptionManager.prototype, 'generate').mockResolvedValue([{ b64_json: 'iVBORw0KGgo=' }])
+  it('rejects drivers outside the two supported providers before any request', async () => {
     const h = harness()
-    expect(await h.tool('generate_image').execute({ prompt: 'boat', provider: 'google-sub' }, h.exec)).toMatchObject({ provider: 'google-sub' })
-    await expect(h.tool('generate_image').execute({ prompt: 'boat', provider: 'grok-sub', image_size: '4K' }, h.exec)).rejects.toThrow('不支持清晰度')
-    await expect(h.tool('generate_image').execute({ prompt: 'boat', provider: 'chatgpt-sub', size: '1024x1024', aspect_ratio: '9:16' }, h.exec)).rejects.toThrow('只选一个')
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    for (const provider of ['google', 'comfyui', 'chatgpt-sub']) {
+      await expect(h.tool('generate_image').execute({ prompt: 'boat', provider }, h.exec)).rejects.toThrow(/openai-compat.*seedream/)
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })

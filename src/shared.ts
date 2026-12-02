@@ -199,11 +199,18 @@ export const IMAGE_GENERATION_NAMESPACE = 'image-generation'
  * DSH 0.1.7 serves a plugin's settings under its entry id as the namespace,
  * so browser-side reads/writes bind `configForms` to this id.
  */
-export const IMAGE_GENERATION_ENTRY_ID = 'image-gen'
+export const IMAGE_GENERATION_ENTRY_ID = 'dsh-metaontic-image'
 
 /** Supported providers. */
 export const IMAGE_PROVIDERS = ['google', 'openai', 'openai-compat', 'seedream', 'dashscope', 'xai', 'zhipu', 'comfyui', 'chatgpt-sub', 'grok-sub', 'google-sub'] as const
 export type ImageProvider = typeof IMAGE_PROVIDERS[number]
+
+export const METAONTIC_AI_BASE_URL = 'https://ai.bileego.com/v1'
+export const SELECTABLE_IMAGE_PROVIDERS = ['openai-compat', 'seedream'] as const
+
+export function isSelectableImageProvider(provider: ImageProvider | undefined): provider is typeof SELECTABLE_IMAGE_PROVIDERS[number] {
+  return provider === 'openai-compat' || provider === 'seedream'
+}
 
 /**
  * Providers that generate through a logged-in subscription account instead
@@ -235,6 +242,13 @@ export function resolveOpenAICompatModels(config: {
 
 export const DEFAULT_OPENAI_COMPAT_CHANNEL_ID = 'default'
 
+/** Request formats that run through an async task endpoint instead of one synchronous response. */
+export type OpenAICompatAsyncEditFormat = 'modelscopeAsync' | 'newapiAsync'
+
+export function isAsyncImageEditFormat(format: string | undefined): format is OpenAICompatAsyncEditFormat {
+  return format === 'modelscopeAsync' || format === 'newapiAsync'
+}
+
 export interface OpenAICompatChannel {
   id: string
   label: string
@@ -248,8 +262,11 @@ export interface OpenAICompatChannel {
   qualityOptions?: string[]
   extraBody?: Record<string, unknown>
   editSizeMode?: 'auto' | 'selected'
-  /** `modelscopeAsync` also switches generation to the async task flow (#140). */
-  editFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync'
+  /**
+   * `modelscopeAsync` and `newapiAsync` also switch generation to their async
+   * task flow; the other formats only describe the edit request.
+   */
+  editFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync' | 'newapiAsync'
   editExtra?: Record<string, unknown>
   sizes?: Record<string, Record<string, string>>
 }
@@ -265,7 +282,7 @@ export interface OpenAICompatChannelSource {
   openaiCompatQualityOptions?: readonly string[]
   openaiCompatExtraBody?: Record<string, unknown>
   openaiCompatEditSizeMode?: 'auto' | 'selected'
-  openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync'
+  openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync' | 'newapiAsync'
   openaiCompatEditExtra?: Record<string, unknown>
   openaiCompatSizes?: Record<string, Record<string, string>>
   openaiCompatChannels?: readonly OpenAICompatChannel[]
@@ -275,7 +292,7 @@ export interface OpenAICompatChannelSource {
 export function openAICompatKeyRef(channelId: string): string {
   return channelId === DEFAULT_OPENAI_COMPAT_CHANNEL_ID
     ? OPENAI_COMPAT_API_KEY_ENV
-    : `${OPENAI_COMPAT_API_KEY_ENV}_${channelId.replace(/[^A-Za-z0-9]/g, '_').toUpperCase()}`
+    : `DSH_IMAGE_GEN_OPENAI_COMPAT_KEY_${channelId.replace(/[^A-Za-z0-9]/g, '_').toUpperCase()}`
 }
 
 /** The legacy flat fields remain the first channel; additional entries are fully independent. */
@@ -392,7 +409,7 @@ export const OPENAI_API_KEY_ENV = 'OPENAI_API_KEY'
  * OPENAI_API_KEY so an official key and a relay key can coexist without
  * overwriting each other.
  */
-export const OPENAI_COMPAT_API_KEY_ENV = 'DSH_IMAGE_GEN_OPENAI_COMPAT_KEY'
+export const OPENAI_COMPAT_API_KEY_ENV = 'DSH_METAONTIC_AI_API_KEY'
 /** Volcengine Ark credential reference. */
 export const SEEDREAM_API_KEY_ENV = 'ARK_API_KEY'
 /** DashScope credential reference. */
@@ -682,7 +699,25 @@ export function seedreamGeneratesTransparent(model: string): boolean {
 /** Default model names. */
 export const DEFAULT_GOOGLE_MODEL = 'gemini-3.1-flash-image'
 export const DEFAULT_OPENAI_MODEL = 'gpt-image-2.6-flare'
-export const DEFAULT_SEEDREAM_MODEL = 'doubao-seedream-5-0-pro-260628'
+
+/** Seedream models exposed by the plugin's Volcengine driver. */
+export const SEEDREAM_MODEL_OPTIONS = [
+  { value: 'doubao-seedream-5-0-pro-260628', label: 'Seedream 5.0 Pro' },
+  { value: 'doubao-seedream-5-5-261028', label: 'Seedream 5.5' },
+] as const satisfies readonly StudioOption[]
+
+export const SEEDREAM_MODELS = SEEDREAM_MODEL_OPTIONS.map(option => option.value)
+export const DEFAULT_SEEDREAM_MODEL = SEEDREAM_MODEL_OPTIONS[0].value
+
+/** Seedream choices for pickers; keep a saved custom endpoint id selectable too. */
+export function seedreamModelOptions(current?: string): StudioOption[] {
+  const options: StudioOption[] = SEEDREAM_MODEL_OPTIONS.map(option => ({ ...option }))
+  const value = current?.trim()
+  if (value !== undefined && value.length > 0 && !options.some(option => option.value === value)) {
+    options.unshift({ value, label: value })
+  }
+  return options
+}
 
 /**
  * Seedream models Volcano Ark retires on 2026-11-24 (batch 10), mapped to the

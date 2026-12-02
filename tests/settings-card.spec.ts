@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement, ReactNode } from 'react'
 import { ImageGenerationSettingsCard } from '../src/client/index.js'
+import { METAONTIC_AI_BASE_URL, SEEDREAM_MODELS } from '../src/shared.js'
 
 // Exercise the actual rendered form handlers without a DOM dependency. Effects
 // (host subscriptions and status polling) are outside this form-action harness.
@@ -77,15 +78,17 @@ function formHarness(lang = 'zh', initialValue: Record<string, unknown> = { open
   const row = () => elements(render()).find(element => element.key === provider
     && element.props.className?.startsWith('dsh-ig-provider-row'))!
   const find = (predicate: (element: Element) => boolean) => elements(row()).find(predicate)!
-  const channelRow = () => elements(render()).find(element => element.props.className?.includes('dsh-ig-compat-channel-row'))
-  const findChannel = (predicate: (element: Element) => boolean) => elements(channelRow()).find(predicate)
   // The card renders open on the plugin's own page now, so only the provider
   // row still needs a click to expand.
   find(element => element.props.className === 'dsh-ig-provider-head').props.onClick()
   return {
     setKey, setSetting, hostSet,
+    row,
     expand: () => find(element => element.props.className === 'dsh-ig-provider-head').props.onClick(),
     cardText: () => text(render()),
+    driverNames: () => elements(render()).filter(element => element.props.className === 'dsh-ig-provider-name').map(text),
+    defaultDrivers: () => elements(render()).filter(element => element.props.name === 'dsh-ig-default-provider')
+      .map(element => element.props.checked),
     settingInput: (label: string) => {
       const field = elements(render()).find(element => element.type === 'label' && text(element).startsWith(label))!
       return elements(field).find(element => element.type === 'input')!
@@ -98,16 +101,6 @@ function formHarness(lang = 'zh', initialValue: Record<string, unknown> = { open
       for (const setup of hooks.snapshotEffects.splice(0)) setup()
     },
     rowText: () => text(row()),
-    providerHeadChildren: () => elements(row()).find(element => element.props.className === 'dsh-ig-provider-head-row')!.props.children as Element[],
-    addChannel: () => elements(render()).find(element => element.props['aria-label'] === (lang === 'zh' ? '新增 OpenAI 兼容渠道' : 'Add OpenAI-compatible channel'))!.props.onClick(),
-    channelExists: () => channelRow() !== undefined,
-    channelText: () => text(channelRow()),
-    channelField: (label: string, value: string) => {
-      const field = findChannel(element => element.type === 'label' && text(element).startsWith(label))!
-      elements(field).find(element => ['input', 'textarea', 'select'].includes(String(element.type)))!.props.onChange({ target: { value } })
-    },
-    saveChannel: () => findChannel(element => element.type === 'form')!.props.onSubmit({ preventDefault() {} }),
-    removeChannel: () => findChannel(element => element.type === 'button' && text(element) === (lang === 'zh' ? '删除渠道' : 'Remove channel'))!.props.onClick(),
     typeURL: (value: string) => find(element => element.props.type === 'url').props.onChange({ target: { value } }),
     typeKey: (value: string) => find(element => element.props.type === 'password').props.onChange({ target: { value } }),
     keyValue: () => find(element => element.props.type === 'password').props.value,
@@ -139,6 +132,15 @@ describe('settings card credential actions', () => {
     hooks.values = []
     expect(form.settingInput(label).props.value).toBe(240)
     expect(form.cardText()).toContain(lang === 'zh' ? '不影响订阅通道和 ComfyUI' : 'Does not affect subscription channels or ComfyUI')
+  })
+
+  it('offers only MetaonticAI and Volcengine even with a legacy provider and relay configured', () => {
+    const form = formHarness('zh', {
+      provider: 'google',
+      openaiCompatChannels: [{ id: 'relay-b', label: 'Relay B', keyRef: 'relay-b', baseURL: 'https://relay.example/v1', model: 'image' }],
+    })
+    expect(form.driverNames()).toEqual(['MetaonticAI', '火山引擎'])
+    expect(form.defaultDrivers()).toEqual([true, false])
   })
 
   it('restores the saved cloud timeout when the host rejects the write', async () => {
@@ -278,30 +280,7 @@ describe('settings card credential actions', () => {
     expect(form.rowText()).toContain('附加 JSON 字段')
   })
 
-  it.each(['拉取模型', '测试连接'])('requires saving a changed Google protocol before %s', action => {
-    const fetch = vi.fn()
-    vi.stubGlobal('fetch', fetch)
-    const form = formHarness('zh', {}, 'google')
-    form.field('请求协议', 'native')
-    form.click(action)
-    expect(form.rowText()).toContain('请求协议尚未保存')
-    expect(fetch).not.toHaveBeenCalled()
-  })
 
-  it.each(['zh', 'en'])('saves and reopens the Google native protocol setting in %s', async lang => {
-    const form = formHarness(lang, {}, 'google')
-    form.field(lang === 'zh' ? '请求协议' : 'Request protocol', 'native')
-    form.typeURL('https://relay.example/v1beta')
-    form.save()
-    await vi.waitFor(() => expect(form.setSetting).toHaveBeenCalledWith('googleNative', true))
-    expect(form.setSetting).toHaveBeenCalledWith('googleEndpoint', 'https://relay.example/v1beta')
-    hooks.values = []
-    form.expand()
-    expect(form.rowText()).toContain('https://example.com/v1beta')
-    form.field(lang === 'zh' ? '请求协议' : 'Request protocol', 'interactions')
-    form.save()
-    await vi.waitFor(() => expect(form.setSetting).toHaveBeenCalledWith('googleNative', false))
-  })
 
   it.each([
     { openaiCompatBaseURL: 'https://token.sensenova.cn/v1', openaiCompatModel: 'sensenova-u1.5-lite' },
@@ -333,13 +312,6 @@ describe('settings card credential actions', () => {
     await vi.waitFor(() => expect(form.rowText()).toContain('合法的 JSON 对象'))
     expect(form.setSetting).not.toHaveBeenCalled()
     expect(form.setKey).not.toHaveBeenCalled()
-  })
-  it('rejects unsupported official sizes before saving any field', async () => {
-    const form = formHarness('zh', { openaiModel: 'gpt-image-2' }, 'openai')
-    form.field('自定义分辨率表', '{"1:1":{"4K":"4096x4096"}}')
-    form.save()
-    await vi.waitFor(() => expect(form.rowText()).toContain('尺寸'))
-    expect(form.setSetting).not.toHaveBeenCalled()
   })
   it.each(['拉取模型', '测试连接'])('asks to save before %s without sending a request or storing the draft', async action => {
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => ({ ok: true, json: async (): Promise<Record<string, unknown>> => ({ ok: false, reason: 'missing-key' }) }))
@@ -378,7 +350,7 @@ describe('settings card credential actions', () => {
     form.typeKey('  sk-saved  ')
     form.save()
     await vi.waitFor(() => expect(form.rowText()).toContain('已保存'))
-    expect(form.setKey).toHaveBeenCalledWith('DSH_IMAGE_GEN_OPENAI_COMPAT_KEY', 'sk-saved')
+    expect(form.setKey).toHaveBeenCalledWith('DSH_METAONTIC_AI_API_KEY', 'sk-saved')
     expect(form.keyValue()).toBe('')
     expect(form.rowText()).not.toContain('Key 未配置')
     fetch.mockResolvedValue({ ok: true, json: async () => ({ ok: true, models: ['gpt-image-1'] }) })
@@ -425,51 +397,38 @@ describe('settings card credential actions', () => {
   })
 })
 
-describe('settings card compat channels', () => {
-  it('places the add button after the default channel disclosure', () => {
-    const form = formHarness()
-    const children = form.providerHeadChildren()
-    expect(children[0]!.props.className).toBe('dsh-ig-provider-head')
-    expect(children[1]!.props['aria-label']).toBe('新增 OpenAI 兼容渠道')
+describe('settings card host state', () => {
+  it('offers both Seedream models and a default model for a fresh MetaonticAI row', async () => {
+    const form = formHarness('zh', {}, 'openai-compat')
+    const datalist = elements(form.row()).find(element => element.type === 'datalist')
+    expect(datalist).toBeDefined()
+    expect(elements(datalist!.props.children).flatMap(option => option.type === 'option' ? [option.props.value] : []))
+      .toEqual(SEEDREAM_MODELS)
+    const modelField = elements(form.row()).find(element => element.type === 'label' && text(element).startsWith('默认模型'))!
+    expect(elements(modelField).find(element => element.type === 'input')!.props.value).toBe(SEEDREAM_MODELS[0])
+    expect(form.rowText()).toContain('工作台可选模型')
+    form.save()
+    await vi.waitFor(() => expect(form.setSetting).toHaveBeenCalledWith('openaiCompatModels', SEEDREAM_MODELS))
+    expect(form.setSetting).toHaveBeenCalledWith('openaiCompatModel', SEEDREAM_MODELS[0])
+    expect(form.setSetting).toHaveBeenCalledWith('openaiCompatBaseURL', METAONTIC_AI_BASE_URL)
   })
 
-  it('removes an unsaved draft immediately without writing settings', async () => {
-    vi.stubGlobal('window', { confirm: vi.fn(() => true) })
-    const form = formHarness()
-    form.addChannel()
-    expect(form.channelExists()).toBe(true)
-    form.removeChannel()
-    await vi.waitFor(() => expect(form.channelExists()).toBe(false))
+  it('rejects an empty MetaonticAI model before writing any settings', async () => {
+    const form = formHarness('zh', {})
+    form.field('默认模型', '')
+    form.save()
+    await vi.waitFor(() => expect(form.rowText()).toContain('请选择或填写生图模型'))
     expect(form.setSetting).not.toHaveBeenCalled()
   })
 
-  it('saves a newly added channel with its own endpoint and model', async () => {
-    const form = formHarness()
-    form.addChannel()
-    form.channelField('接口地址', 'https://relay-b.example/v1')
-    form.channelField('默认模型', 'relay-b-model')
-    form.saveChannel()
-    await vi.waitFor(() => expect(form.setSetting).toHaveBeenCalledWith('openaiCompatChannels', [
-      expect.objectContaining({ label: 'OpenAI 兼容 2', baseURL: 'https://relay-b.example/v1', model: 'relay-b-model', models: ['relay-b-model'] }),
-    ]))
-    expect(form.channelExists()).toBe(true)
+  it('offers both supported Seedream models in the settings autocomplete', () => {
+    const form = formHarness('zh', { seedreamModel: SEEDREAM_MODELS[0] }, 'seedream')
+    const datalist = elements(form.row()).find(element => element.type === 'datalist')
+    expect(datalist).toBeDefined()
+    expect(elements(datalist!.props.children).flatMap(option => option.type === 'option' ? [option.props.value] : []))
+      .toEqual(SEEDREAM_MODELS)
   })
 
-  it('removes a persisted channel after the accepted write and resets its active selection', async () => {
-    vi.stubGlobal('window', { confirm: vi.fn(() => true) })
-    const form = formHarness('zh', {
-      openaiCompatActiveChannel: 'relay-b',
-      openaiCompatChannels: [{ id: 'relay-b', label: 'Relay B', keyRef: 'DSH_IMAGE_GEN_OPENAI_COMPAT_KEY_RELAY_B', baseURL: 'https://relay-b.example/v1', model: 'relay-b-model' }],
-    })
-    expect(form.channelExists()).toBe(true)
-    form.removeChannel()
-    await vi.waitFor(() => expect(form.channelExists()).toBe(false))
-    expect(form.setSetting).toHaveBeenCalledWith('openaiCompatChannels', [])
-    expect(form.setSetting).toHaveBeenCalledWith('openaiCompatActiveChannel', 'default')
-  })
-})
-
-describe('settings card host state', () => {
   it('reads a form that became ready between render and subscription instead of staying disabled', () => {
     const state = { writable: true, status: 'loading' as 'loading' | 'ready', mode: 'host' as const }
     const form = formHarness('en', {}, 'openai-compat', state)
@@ -525,10 +484,11 @@ describe('settings card endpoint actions', () => {
     expect(form.setSetting).not.toHaveBeenCalled()
   })
 
-  it.each(['拉取模型', '测试连接'])('asks for an empty relay address before %s', action => {
+  it.each(['拉取模型', '测试连接'])('asks for an address when the default is cleared before %s', action => {
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
     const form = formHarness('zh', {})
+    form.typeURL('')
     form.click(action)
     expect(form.rowText()).toContain('请填写接口地址并保存')
     expect(fetch).not.toHaveBeenCalled()
@@ -569,16 +529,4 @@ describe('settings card endpoint actions', () => {
     expect(form.rowText()).not.toContain('Base URL is not configured')
   })
 
-  it('checks edited official addresses too, while allowing unchanged defaults', async () => {
-    const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ ok: true }) }))
-    vi.stubGlobal('fetch', fetch)
-    const form = formHarness('en', {}, 'openai')
-    form.typeURL('https://relay.example/v1')
-    form.click('Test connection')
-    expect(form.rowText()).toContain('The endpoint address has not been saved')
-    expect(fetch).not.toHaveBeenCalled()
-    form.typeURL('  https://api.openai.com/v1  ')
-    form.click('Test connection')
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
-  })
 })
