@@ -48,6 +48,43 @@ pnpm run build
 pnpm run pack:check
 ```
 
+发布新版本（版本号必须显式指定，且严格按 `X.Y.Z` 逐位递增）：
+
+```sh
+npm run release -- 0.0.6 --dry-run   # 预演：检查版本、远端分支、标签和发布计划
+npm run release -- 0.0.6             # 检查、测试、构建、打包、发布
+npm run release -- 0.0.6 --resume    # 同标签续跑失败后的发布
+```
+
+更新说明可放在 `.local/release-plan.json`（不会提交）：
+
+```json
+{
+  "items": [
+    "新增：支持按模型筛选画廊图片。",
+    "优化：加快大图预览的加载速度。"
+  ]
+}
+```
+
+说明只写「新增」与「优化」两类，修复并入优化，正文合计不超过 100 字。脚本会把它写入
+`package.json` 的 `releaseNotes`，便于 DSH 更新页展示。
+
+发布脚本会要求工作区干净、Node.js 满足上面的版本要求，并已登录官方 npm：
+
+```sh
+npm login --registry=https://registry.npmjs.org
+```
+
+脚本以 npm 正式版和本地正式标签的最高版本为基线校验版本。它先检查远端分支和标签，
+再执行类型检查、测试和构建，并在隔离目录安装实际要发布的 tarball，验证 DSH 能加载插件设置。
+之后提交 `package.json`、创建 `vX.Y.Z` 标签，并在发布到 npm 前预检 Git 原子推送。
+npm 发布成功后，一次性原子推送分支和标签。
+
+创建标签后若发布中途失败，请在该标签对应的分支 HEAD 上用同一版本和 `--resume` 续跑。
+如果 npm 已有同版本，续跑只补推 Git。如果尚未发布，续跑使用标签中的版本和更新说明，
+重新构建并验证发布包。
+
 主要代码位置：
 
 - `src/index.ts`：DSH Host 注册、工具和路由。
