@@ -1,6 +1,6 @@
 {
   "name": "dsh-metaontic-image",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "description": "MetaOntic Image adds image generation and editing to DeepSeek Harness with cloud providers and local ComfyUI.",
   "type": "module",
   "repository": {
@@ -144,11 +144,12 @@
   },
   "packageManager": "pnpm@11.7.0",
   "releaseNotes": {
-    "version": "0.0.9",
+    "version": "0.0.10",
     "prerelease": false,
-    "publishedAt": "2026-12-19T01:49:13.137Z",
+    "publishedAt": "2026-12-19T02:16:43.796Z",
     "items": [
-      "优化：插件列表、设置页、工作台和侧边栏统一使用「MetaOntic智能绘图」，更新中文使用指南。"
+      "优化：默认模型和图生图模型改为下拉选择，拉取后展示识别到的全部图片模型。",
+      "优化：插件列表显示「MetaOntic智能绘图」和专属图标。"
     ]
   }
 }
