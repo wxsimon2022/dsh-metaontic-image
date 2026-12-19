@@ -17,12 +17,14 @@ Keep provider adapters in `src/google.ts` and `src/openai-compatible.ts`, shared
 
 ## Maintainer notes
 
-Saving settings on modern DSH requires the actually loaded `@deepseek-ai/schemastery >=3.18.4 <4`. The card distinguishes loading, missing host forms, remote connections that cannot persist, and incompatible schemas. Legacy DSH settings interfaces are retained. Check the dependencies resolved in the plugin profile when updating, as well as those in the source checkout.
+Saving settings on modern DSH requires the actually loaded `@deepseek-ai/schemastery >=3.19.0 <4`. The card distinguishes loading, missing host forms, remote connections that cannot persist, and incompatible schemas. Legacy DSH settings interfaces are retained. Check the dependencies resolved in the plugin profile when updating, as well as those in the source checkout.
 
-`test:package` requires network access. It installs the current build's tarball and pinned published DSH 0.2 settings services in a temporary directory, then uses real React rendering to verify card state, the bundled save handler, profile file persistence, a fresh form, host restart, and actionable refusal with old schemastery. Image APIs, browser DOM, and RPC transport are outside this test. CI runs it on Windows and Linux.
+`pack:check` requires network access. It installs the current build's tarball and pinned published DSH 0.2.2-rc.5 / React 18 and DSH 0.3.0-rc.4 / React 19 settings services in a temporary directory, then uses real React rendering to verify card state, the bundled save handler, profile file persistence, a fresh form, host restart, and actionable refusal with old schemastery. Image APIs, browser DOM, and RPC transport are outside this test.
 
 ### 维护者说明（中文）
 
-新 DSH 的设置保存需要实际加载的 `@deepseek-ai/schemastery >=3.18.4 <4`。设置卡会区分加载中、宿主未提供设置、远程连接不可保存及依赖不兼容；旧 DSH 的设置接口仍保留。更新依赖时应检查插件所在 profile 的实际依赖，而不只检查源码目录。
+新 DSH 的设置保存需要实际加载的 `@deepseek-ai/schemastery >=3.19.0 <4`。设置卡会区分加载中、宿主未提供设置、远程连接不可保存及依赖不兼容；旧 DSH 的设置接口仍保留。更新依赖时应检查插件所在 profile 的实际依赖，而不只检查源码目录。
 
-`test:package` 需要网络，会在临时目录安装当前构建的插件 tarball 和指定版本的 DSH 0.2 设置服务，通过真实 React 渲染验证卡片状态和保存处理、配置文件写入、重新打开表单和宿主重启后的读取，并验证旧 schemastery 的明确拒绝提示。图片 API、浏览器 DOM 和 RPC 传输不属于此测试；CI 同时在 Windows 和 Linux 执行。
+`pack:check` 需要网络，会在临时目录安装当前构建的插件 tarball 和指定版本的 DSH 0.2.2-rc.5 / React 18 和 DSH 0.3.0-rc.4 / React 19 设置服务，通过真实 React 渲染验证卡片状态和保存处理、配置文件写入、重新打开表单和宿主重启后的读取，并验证旧 schemastery 的明确拒绝提示。图片 API、浏览器 DOM 和 RPC 传输不属于此测试；
+
+React、JSX 运行时、React DOM 和 React DOM Client 由宿主提供。请保持这些模块在 tsdown 的外部依赖列表中。DSH 加载单个 client.js，画布使用动态导入延迟初始化。图库与工作台通过 lazy-canvas.tsx 访问画布，避免在插件启动时加载编辑器。

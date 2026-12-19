@@ -1,8 +1,8 @@
-import type { ConnectionRequestRejection, ConnectionTrustRequest } from '@deepseek-ai/dsh-client-connection'
+import type { ConnectionTrustRequest } from '@deepseek-ai/dsh-client-connection'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-export type WebAdmission = (request: ConnectionTrustRequest) => ConnectionRequestRejection | 503
+export type WebAdmission = (request: ConnectionTrustRequest) => 401 | 403 | 503 | undefined
 
 /** Preserve hosts without connection admission unless the operator opts in. */
 export function resolveWebAdmission(check: WebAdmission | undefined, required: boolean): WebAdmission | undefined {

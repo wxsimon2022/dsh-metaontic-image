@@ -1,7 +1,7 @@
 /** Install the actual tarball away from the source tree and verify published DSH settings. */
 import assert from 'node:assert/strict'
 import { existsSync, realpathSync } from 'node:fs'
-import { mkdtemp, copyFile, writeFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, copyFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -35,31 +35,39 @@ try {
     }))
     tarball = join(home, packed[0].filename)
   }
-  await writeFile(join(home, 'package.json'), JSON.stringify({
-    name: 'image-gen-package-verification', private: true, type: 'module', dependencies: {
-      'dsh-metaontic-image': `file:${tarball.replaceAll('\\', '/')}`,
-      '@deepseek-ai/cordis': '4.1.0',
-      '@deepseek-ai/schemastery': '3.19.0',
-      '@deepseek-ai/dsh-app-boot': '0.2.2-rc.5',
-      '@deepseek-ai/dsh-config-editor': '0.2.2-rc.5',
-      '@deepseek-ai/dsh-settings': '0.2.2-rc.5',
-      'schemastery-legacy': 'npm:@deepseek-ai/schemastery@3.18.2',
-      react: '18.3.1',
-      'react-test-renderer': '18.3.1',
-    },
-  }, null, 2))
-  console.log('Installing the tarball with published DSH 0.2.2-rc.5 services...')
-  execFileSync(process.execPath, [
-    npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund',
-    '--registry=https://registry.npmjs.org', '--fetch-retries=1', '--fetch-timeout=30000',
-  ], {
-    cwd: home, stdio: 'inherit', timeout: 180_000,
-    env: { ...process.env, npm_config_cache: npmCache },
-  })
-  assert.ok(!realpathSync(join(home, 'node_modules', 'dsh-metaontic-image')).startsWith(root), 'The installed plugin must not link to the source checkout')
-  await copyFile(join(root, 'scripts', 'fixtures', 'package-settings.mjs'), join(home, 'verify.mjs'))
-  for (const version of ['3.19.0', '3.18.2']) {
-    execFileSync(process.execPath, [join(home, 'verify.mjs'), version], { cwd: home, stdio: 'inherit', timeout: 60_000 })
+  const base = home
+  for (const [dsh, cordis, schema, react] of [
+    ['0.3.0-rc.4', '4.2.1', '3.20.1', '19.3.1'],
+    ['0.2.2-rc.5', '4.1.0', '3.19.0', '18.3.1'],
+  ]) {
+    const home = join(base, dsh)
+    await mkdir(home)
+    await writeFile(join(home, 'package.json'), JSON.stringify({
+      name: 'image-gen-package-verification', private: true, type: 'module', dependencies: {
+        'dsh-metaontic-image': `file:${tarball.replaceAll('\\', '/')}`,
+        '@deepseek-ai/cordis': cordis,
+        '@deepseek-ai/schemastery': schema,
+        '@deepseek-ai/dsh-app-boot': dsh,
+        '@deepseek-ai/dsh-config-editor': dsh,
+        '@deepseek-ai/dsh-settings': dsh,
+        'schemastery-legacy': 'npm:@deepseek-ai/schemastery@3.18.2',
+        react, 'react-dom': react,
+        'react-test-renderer': react,
+      },
+    }, null, 2))
+    console.log('Testing DSH', dsh, 'with React', react)
+    execFileSync(process.execPath, [
+      npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund',
+      '--registry=https://registry.npmjs.org', '--fetch-retries=1', '--fetch-timeout=30000',
+    ], {
+      cwd: home, stdio: 'inherit', timeout: 180_000,
+      env: { ...process.env, npm_config_cache: npmCache },
+    })
+    assert.ok(!realpathSync(join(home, 'node_modules', 'dsh-metaontic-image')).startsWith(root), 'The installed plugin must not link to the source checkout')
+    await copyFile(join(root, 'scripts', 'fixtures', 'package-settings.mjs'), join(home, 'verify.mjs'))
+    for (const version of [schema, '3.18.2']) {
+      execFileSync(process.execPath, [join(home, 'verify.mjs'), version], { cwd: home, stdio: 'inherit', timeout: 60_000 })
+    }
   }
 } finally {
   // home is a direct mkdtemp result; only this test's installation is removed.

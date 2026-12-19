@@ -36,13 +36,12 @@ function hostSources(dir: string): string[] {
 
 describe('package manifest', () => {
   it('targets the DSH desktop runtime while keeping the Web client platform', () => {
-    expect(pkg.engines.dsh).toBe('>=0.2.2-rc.5 <0.3.0')
+    expect(pkg.engines.dsh).toBe('>=0.2.2-rc.5 <0.3.0 || >=0.3.0-rc.4 <0.4.0')
     expect(pkg.dsh.client.platform).toBe('web')
     expect(pkg.dsh.client.inject).toEqual(expect.arrayContaining([
       '@deepseek-ai/dsh-api-remotes',
       '@deepseek-ai/dsh-client-ui-plugin-manager',
       '@deepseek-ai/dsh-client-ui-settings',
-      '@deepseek-ai/dsh-client-ui-settings-plugins',
       '@deepseek-ai/dsh-client-ui-sidebar-right',
       '@deepseek-ai/dsh-client-ui-tool',
     ]))

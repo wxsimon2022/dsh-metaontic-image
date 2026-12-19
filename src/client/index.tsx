@@ -15,10 +15,9 @@ export interface SettingsScope<T> {
   /** New hosts return true/false; legacy settings scopes resolve to void. */
   set(field: string, value: unknown): Promise<boolean | void>
 }
-import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
-import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
 import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import {
   currentSeedreamModel,
@@ -176,7 +175,7 @@ interface SettingsFace {
   locale?: LocaleService | undefined
   credentialEvents?: CredentialEvents | undefined
 }
-type SettingsCardProps = PropsRuntime<'settings.plugins.tab'> & InjectFace<SettingsFace>
+type SettingsCardProps = InjectFace<SettingsFace>
 type SlotInject = (key: string, factory: () => () => void) => void
 
 interface ModernUiConversation {

@@ -39,7 +39,7 @@ await writeFile(join(profileDir, 'cordis.yml'), '[]\n')
 const profile = {
   name: 'test', startedBundles: ['test-settings-bundle'], dir: profileDir,
   patchPath: join(profileDir, 'cordis.patch.yml'), installAnchor: join(home, 'package.json'),
-  cwd: home, home, overlays: [], telemetryDisabledEnv: undefined,
+  cwd: home, home, overlays: [], overlayPaths: [], telemetryDisabledEnv: undefined,
 }
 let routes
 async function start() {
@@ -59,10 +59,21 @@ async function start() {
 
 const require = createRequire(import.meta.url)
 const source = await readFile(join(dirname(fileURLToPath(pluginURL)), 'client.js'), 'utf8')
+assert.doesNotMatch(source, /ReactCurrentBatchConfig|react-dom\.production\.min\.js/)
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+assert.equal(require('react-dom').version, React.version)
+const requested = new Set()
+function hostRequire(id) {
+  requested.add(id)
+  return require(id)
+}
 let client
 const browser = new EventTarget()
-browser.__ModuleLoader__ = { load: ({ factory }) => { client = factory(require) } }
+browser.__ModuleLoader__ = { load: ({ factory }) => { client = factory(hostRequire) } }
 new Function('window', source)(browser)
+for (const id of ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client']) {
+  assert.ok(requested.has(id), 'Expected host module ' + id)
+}
 assert.equal(typeof client.ImageGenerationSettingsCard, 'function', 'The installed browser bundle must export the settings card')
 
 function text(node) {
@@ -182,7 +193,7 @@ try {
     assert.equal(ctx.settings.describe().find(row => row.ns === 'image-gen').value.openaiCompatEditFormat, 'siliconflowJson')
     console.log('PASS: separate editing model and SiliconFlow format persist through installed UI, real DSH settings, a fresh form, and host restart')
     await restarted.close()
-    console.log('PASS: installed browser save handler + DSH 0.2 profile/editor persists settings across fresh form and host restart')
+    console.log('PASS: installed browser save handler + DSH profile/editor persists settings across fresh form and host restart')
   }
 } finally {
   for (const renderer of renderers) await act(async () => { renderer.unmount() })
