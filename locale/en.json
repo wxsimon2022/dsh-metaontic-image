@@ -1,5 +1,7 @@
 {
   "meta": {
-    "detail": "locale/plugin-detail.md"
+    "title": "MetaOntic Image",
+    "detail": "locale/plugin-detail.md",
+    "description": "Generate and edit images in chat, compare models, browse your gallery and arrange results on an infinite canvas."
   }
 }

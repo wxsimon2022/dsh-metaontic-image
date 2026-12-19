@@ -30,6 +30,7 @@
     "lib/types/**/*.d.ts",
     "skills/**/*.md",
     "locale/en.json",
+    "locale/zh.json",
     "locale/plugin-detail.md",
     "cordis.patch.yml",
     "LICENSE"
