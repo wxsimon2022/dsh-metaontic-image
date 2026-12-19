@@ -557,6 +557,7 @@ interface ProviderRowState {
   testing: boolean
   testResult: ProbeOutcome | undefined
   fetchingModels: boolean
+  pulled?: { address: string; models: string[] }
   modelOptions: string[]
   modelFetchMessage: string
   modelFetchIsError: boolean
@@ -660,12 +661,6 @@ function modelFieldOf(provider: CloudImageProvider): string {
 /** Config field a cloud provider persists its endpoint or base URL under. */
 function baseURLFieldOf(provider: CloudImageProvider): string {
   return CLOUD_URL_FIELDS[provider]
-}
-
-/** Providers whose settings row offers the "pull models" button. */
-function modelPullSupported(_provider: CloudImageProvider): boolean {
-  // Every cloud provider ships a model pull; ComfyUI rows never reach here.
-  return true
 }
 
 /** Serialize the extra-fields record into editor text; empty record becomes ''. */
@@ -1208,6 +1203,7 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
       updateRow(target, { modelFetchMessage: blocked, modelFetchIsError: false })
       return
     }
+    const rowAddress = rows[target]!.baseURL.trim()
     updateRow(target, { fetchingModels: true, modelFetchMessage: '', modelFetchIsError: false })
     try {
       const response = await fetch(TEST_CONNECTION_ROUTE, {
@@ -1218,16 +1214,13 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
       if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
       const payload = await response.json() as { ok: boolean; models?: unknown; reason?: string; message?: string }
       if (payload.ok && Array.isArray(payload.models)) {
-        const models = payload.models.filter((id): id is string => typeof id === 'string')
+        const models = [...new Set(payload.models.flatMap(id => typeof id === 'string' && id.trim() ? [id.trim()] : []))]
         setRows(current => {
           const existing = current[target]!
-          const seededModels = provider === 'seedream' || metaonticModelOptions(existing.baseURL).length > 0
-            ? seedreamModelOptions().map(option => option.value)
-            : []
-          const modelOptions = [...new Set([...seededModels, ...models])]
+          if (existing.baseURL.trim() !== rowAddress) return current
           return { ...current, [target]: {
             ...existing,
-            modelOptions,
+            pulled: { address: rowAddress, models },
             ...(provider === 'openai-compat' && models.length === 1 && !existing.model.trim() ? { model: models[0]! } : {}),
             modelFetchMessage: models.length > 0 ? t('modelsFound', { n: String(models.length) }) : t('modelsNone'),
             modelFetchIsError: models.length === 0,
@@ -1421,7 +1414,12 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
     const target = channel === undefined ? provider : compatChannelRowKey(channel.id)
     const row = rows[target]!
     const update = (patch: Partial<ProviderRowState>): void => { updateRow(target, patch) }
-    const modelListId = `dsh-ig-${target.replace(/[^A-Za-z0-9_-]/g, '-')}-model-options`
+    // A settings snapshot may arrive after each individual write. Keep the
+    // catalog separate from saved Studio selections and scoped to its URL.
+    const pulled = row.pulled?.address === row.baseURL.trim() ? row.pulled.models : []
+    const choices = resolveOpenAICompatModels({
+      openaiCompatModels: [...pulled, ...row.models, ...row.modelOptions, row.model, row.editModel],
+    })
     const officialEditFormat = provider === 'openai-compat'
       ? compatEditFormat({ openaiCompatBaseURL: row.baseURL, openaiCompatModel: row.editModel.trim() || row.model }) : 'multipart'
     const automaticEditFormat = officialEditFormat !== 'multipart'
@@ -1431,9 +1429,7 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
     const keyUnavailable = !credentialsAvailable()
     const metaonticChannel = provider === 'openai-compat' && isMetaonticEndpoint(row.baseURL)
     const providerLabel = provider === 'openai-compat' && row.label.trim().length > 0 ? row.label.trim() : providerLabels[provider]
-    const compatModelChoices = provider === 'openai-compat'
-      ? resolveOpenAICompatModels({ openaiCompatModel: row.model, openaiCompatModels: [...row.models, ...row.modelOptions] })
-      : []
+    const compatModelChoices = provider === 'openai-compat' ? choices : []
     return (
       <div className="dsh-ig-provider-body">
         <form onSubmit={(event) => { event.preventDefault(); void saveProviderRow(provider, channel) }}>
@@ -1492,40 +1488,28 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
           ) : null}
           <label className="dsh-ig-field">
             <span className="dsh-ig-label">{t(provider === 'openai-compat' ? 'defaultModel' : 'model')}</span>
-            {modelPullSupported(provider) ? (
-              <div className="dsh-ig-input-group">
-                <input
-                  className="dsh-ig-input"
-                  value={row.model}
-                  onChange={event => { update({ model: event.target.value }) }}
-                  onBlur={() => {
-                    if (provider === 'openai-compat') update({ models: resolveOpenAICompatModels({ openaiCompatModel: row.model, openaiCompatModels: row.models }) })
-                  }}
-                  list={modelListId}
-                  required={provider !== 'openai-compat'}
-                  placeholder={provider === 'openai-compat' ? t('selectMetaonticModel') : undefined}
-                  disabled={!settingsWritable}
-                />
-                <datalist id={modelListId}>
-                  {row.modelOptions.map(id => <option key={id} value={id} />)}
-                </datalist>
-                <button
-                  type="button"
-                  className="dsh-ig-btn-secondary"
-                  disabled={row.fetchingModels || row.saving || !settingsWritable}
-                  onClick={() => { void fetchProviderModels(provider, channel) }}
-                >{row.fetchingModels ? t('fetchingModels') : t('fetchModels')}</button>
-              </div>
+            <div className="dsh-ig-input-group">
+              <select className="dsh-ig-input" value={row.model}
+                onChange={event => {
+                  const model = event.target.value
+                  update({ model, models: resolveOpenAICompatModels({ openaiCompatModel: model, openaiCompatModels: row.models }) })
+                }}
+                required={provider !== 'openai-compat'} disabled={!settingsWritable || choices.length === 0}>
+                {!row.model && <option value="" disabled>{t('selectMetaonticModel')}</option>}
+                {choices.map(id => <option key={id} value={id}>{id}</option>)}
+              </select>
+              <button
+                type="button"
+                className="dsh-ig-btn-secondary"
+                disabled={row.fetchingModels || row.saving || !settingsWritable}
+                onClick={() => { void fetchProviderModels(provider, channel) }}
+              >{row.fetchingModels ? t('fetchingModels') : t('fetchModels')}</button>
+            </div>
+            {row.modelFetchMessage.length > 0 ? (
+              <span className={`dsh-ig-hint${row.modelFetchIsError ? ' dsh-ig-hint-error' : ''}`} role="status">{row.modelFetchMessage}</span>
             ) : (
-              <input className="dsh-ig-input" value={row.model} onChange={event => { update({ model: event.target.value }) }} required disabled={!settingsWritable} />
+              <span className="dsh-ig-hint">{t('fetchModelsHint')}</span>
             )}
-            {modelPullSupported(provider) ? (
-              row.modelFetchMessage.length > 0 ? (
-                <span className={`dsh-ig-hint${row.modelFetchIsError ? ' dsh-ig-hint-error' : ''}`} role="status">{row.modelFetchMessage}</span>
-              ) : (
-                <span className="dsh-ig-hint">{t('fetchModelsHint')}</span>
-              )
-            ) : null}
           </label>
           {provider === 'openai-compat' && compatModelChoices.length > 0 ? (
             <div className="dsh-ig-field">
@@ -1562,7 +1546,10 @@ export function ImageGenerationSettingsCard(props: SettingsCardProps) {
           {provider === 'openai-compat' ? (
             <label className="dsh-ig-field">
               <span className="dsh-ig-label">{t('editModel')}</span>
-              <input className="dsh-ig-input" value={row.editModel} onChange={event => { update({ editModel: event.target.value }) }} list={modelListId} disabled={!settingsWritable} />
+              <select className="dsh-ig-input" value={row.editModel} onChange={event => update({ editModel: event.target.value })} disabled={!settingsWritable}>
+                <option value="">{t('useDefaultModel')}</option>
+                {choices.map(id => <option key={id} value={id}>{id}</option>)}
+              </select>
               <span className="dsh-ig-hint">{t('editModelHint')}</span>
             </label>
           ) : null}

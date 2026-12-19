@@ -398,14 +398,34 @@ describe('settings card credential actions', () => {
 })
 
 describe('settings card host state', () => {
+  it('shows the entire fetched catalog in both selects without changing the default', async () => {
+    const models = Array.from({ length: 120 }, (_, i) => 'vendor/image-' + i)
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true, models: [...models, models[0]] })))
+    const form = formHarness('zh', { openaiCompatBaseURL: METAONTIC_AI_BASE_URL }, 'openai-compat')
+    form.click('拉取模型')
+    await vi.waitFor(() => expect(form.rowText()).toContain('找到 120 个'))
+    for (const label of ['默认模型', '图生图模型']) {
+      const field = elements(form.row()).find(e => e.type === 'label' && text(e).startsWith(label))!
+      const select = elements(field).find(e => e.type === 'select')!
+      const ids = elements(select).filter(e => e.type === 'option').map(e => e.props.value).filter(Boolean)
+      expect(ids).toEqual([...models, ...SEEDREAM_MODELS])
+      expect(select.props.value).toBe(label === '默认模型' ? SEEDREAM_MODELS[0] : '')
+    }
+    form.field('默认模型', models[119]!)
+    form.field('图生图模型', models[118]!)
+    form.save()
+    await vi.waitFor(() => expect(form.setSetting).toHaveBeenCalledWith('openaiCompatEditModel', models[118]))
+    expect(form.setSetting).toHaveBeenCalledWith('openaiCompatModel', models[119])
+  })
+
   it('offers both Seedream models and a default model for a fresh MetaonticAI row', async () => {
     const form = formHarness('zh', {}, 'openai-compat')
-    const datalist = elements(form.row()).find(element => element.type === 'datalist')
-    expect(datalist).toBeDefined()
-    expect(elements(datalist!.props.children).flatMap(option => option.type === 'option' ? [option.props.value] : []))
+    const dropdown = elements(form.row()).find(element => element.type === 'select' && element.props.value === SEEDREAM_MODELS[0])
+    expect(dropdown).toBeDefined()
+    expect(elements(dropdown!.props.children).flatMap(option => option.type === 'option' ? [option.props.value] : []))
       .toEqual(SEEDREAM_MODELS)
     const modelField = elements(form.row()).find(element => element.type === 'label' && text(element).startsWith('默认模型'))!
-    expect(elements(modelField).find(element => element.type === 'input')!.props.value).toBe(SEEDREAM_MODELS[0])
+    expect(elements(modelField).find(element => element.type === 'select')!.props.value).toBe(SEEDREAM_MODELS[0])
     expect(form.rowText()).toContain('工作台可选模型')
     form.save()
     await vi.waitFor(() => expect(form.setSetting).toHaveBeenCalledWith('openaiCompatModels', SEEDREAM_MODELS))
@@ -417,15 +437,15 @@ describe('settings card host state', () => {
     const form = formHarness('zh', {})
     form.field('默认模型', '')
     form.save()
-    await vi.waitFor(() => expect(form.rowText()).toContain('请选择或填写生图模型'))
+    await vi.waitFor(() => expect(form.rowText()).toContain('请选择生图模型'))
     expect(form.setSetting).not.toHaveBeenCalled()
   })
 
-  it('offers both supported Seedream models in the settings autocomplete', () => {
+  it('offers both supported Seedream models in the settings dropdown', () => {
     const form = formHarness('zh', { seedreamModel: SEEDREAM_MODELS[0] }, 'seedream')
-    const datalist = elements(form.row()).find(element => element.type === 'datalist')
-    expect(datalist).toBeDefined()
-    expect(elements(datalist!.props.children).flatMap(option => option.type === 'option' ? [option.props.value] : []))
+    const dropdown = elements(form.row()).find(element => element.type === 'select' && element.props.value === SEEDREAM_MODELS[0])
+    expect(dropdown).toBeDefined()
+    expect(elements(dropdown!.props.children).flatMap(option => option.type === 'option' ? [option.props.value] : []))
       .toEqual(SEEDREAM_MODELS)
   })
 

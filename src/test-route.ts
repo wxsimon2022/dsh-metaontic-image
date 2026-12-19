@@ -121,9 +121,34 @@ export function filterOpenAIImageModelIds(ids: readonly string[]): string[] {
   return ids.filter(id => /^(gpt-image|dall-e)/i.test(id))
 }
 
-/** Broad filter for relays: common image-model id fragments across vendors. */
+// Relay IDs often include an organization prefix or a vendor alias. Prefer
+// explicit output modalities when available: image input alone is not drawing.
+function relayImageId(id: string): boolean {
+  return /(?:^|[/:_.-])(?:images?|imagen|flux|seedream|seededit|sd|sdxl|sd3|cogview|janus|wanx|wan[\d.]*-(?:t2i|i2i|image)|kolors|hunyuanimage|nano[-_ ]?banana(?:pro)?|ideogram|recraft|midjourney|stable[-_]diffusion|dall[-_]?e|t2i|i2i|txt2img|img2img|text-to-image|jimeng|mj)(?=$|[/:_.\d-])/i.test(id)
+}
+
 export function filterRelayImageModelIds(ids: readonly string[]): string[] {
-  return ids.filter(id => /(^|[-_.])(image|imagen|flux|seedream|seededit|sd|sdxl|sd3|cogview|janus|wan|kolors|hunyuan-image)/i.test(id) || /^(dall-e|gpt-image)/i.test(id))
+  return [...new Set(ids.filter(relayImageId))]
+}
+
+function relayImageModels(payload: unknown): string[] {
+  const ids = new Set<string>()
+  for (const entry of modelEntries(payload)) {
+    const item = typeof entry === 'string' ? { id: entry } : entry
+    if (!item || typeof item !== 'object') continue
+    const model = item as Record<string, unknown>
+    const id = typeof model.id === 'string' ? model.id.trim() : ''
+    if (!id) continue
+    const outputs = model.output_modalities ?? (model.architecture as { output_modalities?: unknown } | null)?.output_modalities
+    if (Array.isArray(outputs) && outputs.length) {
+      if (outputs.includes('image')) ids.add(id)
+      continue
+    }
+    const imageCapability = [model.capabilities, model.supported_endpoint_types, model.endpoints, model.type, model.task]
+      .flat().some(value => typeof value === 'string' && /^(?:ig|images?|image[-_](?:generation|editing|edit)|text-to-image|image-to-image|(?:\/v1\/)?images\/(?:generations|edits))$/i.test(value))
+    if (imageCapability || relayImageId(id)) ids.add(id)
+  }
+  return [...ids]
 }
 
 /** Ark catalog filter: the Seedream (generation) and SeedEdit (editing) families. */
@@ -136,13 +161,15 @@ export function filterZhipuImageModelIds(ids: readonly string[]): string[] {
   return ids.filter(id => /glm-image|cogview/i.test(id))
 }
 
-/** Extract model ids from an OpenAI-style `{data:[{id}]}` or xAI-style `{models:[{id}]}` payload. */
+function modelEntries(payload: unknown): unknown[] {
+  if (Array.isArray(payload)) return payload
+  if (!payload || typeof payload !== 'object') return []
+  const { data, models } = payload as { data?: unknown; models?: unknown }
+  return Array.isArray(data) ? data : Array.isArray(models) ? models : []
+}
+
 export function parseOpenAIModelIds(payload: unknown): string[] {
-  if (typeof payload !== 'object' || payload === null) return []
-  const data = (payload as { data?: unknown }).data
-  const models = (payload as { models?: unknown }).models
-  const entries = Array.isArray(data) ? data : Array.isArray(models) ? models : undefined
-  if (entries === undefined) return []
+  const entries = modelEntries(payload)
   const ids: string[] = []
   for (const entry of entries) {
     if (typeof entry !== 'object' || entry === null) continue
@@ -252,11 +279,11 @@ export async function fetchOpenAIImageModels(
   const result = await fetchClassifiedJson(joinUrl(base, path), { authorization: `Bearer ${apiKey}` }, apiKey, signal)
   if (!result.ok) return result
   if (result.payload === null) return { ok: false, reason: 'error', message: '响应不是有效的 JSON' }
+  if (provider === 'openai-compat') return { ok: true, models: relayImageModels(result.payload) }
   const ids = parseOpenAIModelIds(result.payload)
   return {
     ok: true,
     models: provider === 'openai' ? filterOpenAIImageModelIds(ids)
-      : provider === 'openai-compat' ? filterRelayImageModelIds(ids)
       : provider === 'seedream' ? filterSeedreamImageModelIds(ids)
       : provider === 'xai' ? ids
       : filterZhipuImageModelIds(ids),

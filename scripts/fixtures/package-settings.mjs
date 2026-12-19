@@ -14,6 +14,14 @@ const home = dirname(fileURLToPath(import.meta.url))
 const version = process.argv[2]
 const legacy = version === '3.18.2'
 const pluginURL = import.meta.resolve('dsh-metaontic-image')
+const { readPluginMeta } = await import('@deepseek-ai/dsh-app-boot')
+if (typeof readPluginMeta === 'function') {
+  const meta = readPluginMeta('dsh-metaontic-image', import.meta.url)
+  assert.equal(meta?.error, undefined)
+  assert.equal(meta?.title?.zh, 'MetaOntic智能绘图')
+  assert.equal(meta?.title?.en, 'MetaOntic Image')
+  assert.ok(meta?.icon?.startsWith('data:image/jpeg;base64,'), 'Missing plugin list icon')
+}
 if (legacy) {
   // Simulate a profile resolving an older schemastery copy. The actual
   // published 3.18.2 is loaded only by the installed plugin; the host stays current.
@@ -33,7 +41,7 @@ await writeFile(join(bundle, 'package.json'), JSON.stringify({ name: 'test-setti
 await writeFile(join(bundle, 'cordis.patch.yml'), JSON.stringify([{ insert: [
   { id: 'config-editor', name: 'cordis:editor' },
   { id: 'settings', name: 'cordis:settings' },
-  { id: 'image-gen', name: 'cordis:image', config: { provider: 'openai-compat', saveToWorkspace: false } },
+  { id: 'image-gen', name: 'cordis:image', config: { provider: 'openai-compat', openaiCompatBaseURL: 'https://original.example/v1', saveToWorkspace: false } },
 ] }]))
 await writeFile(join(profileDir, 'cordis.yml'), '[]\n')
 const profile = {
@@ -99,6 +107,10 @@ function health() {
 // the health response comes from the installed plugin's actual HTTP handler.
 globalThis.fetch = async (url, options) => {
   const path = new URL(url, 'http://profile.invalid').pathname
+  if (path === '/plugins/dsh-metaontic-image/test') {
+    assert.equal(JSON.parse(options.body).action, 'models')
+    return Response.json({ ok: true, models: ['test-image-model', 'Qwen/Qwen-Image-Edit-2509'] })
+  }
   if (path === '/plugins/dsh-metaontic-image/subscription-status') {
     return new Response(JSON.stringify({ statuses: {} }))
   }
@@ -143,7 +155,7 @@ async function card(ctx, provider = 'openai-compat') {
   assert.ok(targetRow, `Missing ${provider}; rendered rows: ${JSON.stringify(rows().map(node => text(node.findByProps({ className: 'dsh-ig-provider-name' }))))}`)
   await act(async () => { targetRow.findByProps({ className: 'dsh-ig-provider-head' }).props.onClick() })
   const input = type => row().findAllByType('input').find(element => element.props.type === type)
-  const field = label => row().findAllByType('label').find(element => text(element).trimStart().startsWith(label)).findByType('input')
+  const field = label => row().findAllByType('label').find(element => text(element).trimStart().startsWith(label)).findByType(label.endsWith('model') ? 'select' : 'input')
   const save = async () => { await act(async () => { row().findByType('form').props.onSubmit({ preventDefault() {} }) }) }
   const type = async (kind, value) => { await act(async () => { input(kind).props.onChange({ target: { value } }) }) }
   const close = async () => { await act(async () => { renderer.unmount() }); renderers.delete(renderer) }
@@ -165,10 +177,12 @@ try {
     console.log('PASS: installed bundle + published schemastery 3.18.2 reports incompatibility and blocks writes')
   } else {
     assert.equal(form.input('url').props.disabled, false)
-    await form.type('url', 'https://saved.example/v1')
+    await act(async () => { form.row().findAllByType('button').find(button => text(button) === 'Fetch models').props.onClick() })
+    await waitFor(() => form.field('Default model').findAllByType('option').some(option => option.props.value === 'test-image-model'))
     await act(async () => { form.field('Default model').props.onChange({ target: { value: 'test-image-model' } }) })
     await act(async () => { form.field('Editing model').props.onChange({ target: { value: 'Qwen/Qwen-Image-Edit-2509' } }) })
     await act(async () => { form.field('This channel supports animated GIF output').props.onChange({ target: { checked: true } }) })
+    await form.type('url', 'https://saved.example/v1')
     const editFormat = form.row().findAllByType('select').find(element => element.findAllByType('option').some(option => option.props.value === 'siliconflowJson'))
     await act(async () => { editFormat.props.onChange({ target: { value: 'siliconflowJson' } }) })
     await form.save()

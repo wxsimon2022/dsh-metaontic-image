@@ -484,6 +484,18 @@ describe('openai model pull', () => {
     expect(headers.authorization).toBe('Bearer sk-official')
   })
 
+  it('recognizes namespaced aliases and image outputs without including vision chat or video', async () => {
+    const data = [
+      { id: 'vendor/nano-banana-pro' }, { id: 'openai/dall-e-3' }, 'vendor/flux.1',
+      { id: 'custom', architecture: { output_modalities: ['image'] } },
+      { id: 'custom-edit', capabilities: ['image_edit'] }, { id: 'custom' },
+      { id: 'image-chat', output_modalities: ['text'] }, { id: 'wan2.2-t2v' }, { id: 'vendor/flux.1' },
+    ]
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data })))
+    await expect(fetchOpenAIImageModels('openai-compat', { openaiCompatBaseURL: 'https://relay.example/v1' }, 'key'))
+      .resolves.toEqual({ ok: true, models: ['vendor/nano-banana-pro', 'openai/dall-e-3', 'vendor/flux.1', 'custom', 'custom-edit'] })
+  })
+
   it('pulls relay models from the compat row with the broad filter', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       data: [{ id: 'flux-pro-1.1' }, { id: 'deepseek-chat' }, { id: 'qwen-image' }],
