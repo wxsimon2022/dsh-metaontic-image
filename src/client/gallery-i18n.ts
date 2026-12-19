@@ -116,7 +116,7 @@ export const DICT = {
     daysAgo: '{n} 天前',
 
     // 预留模块占位
-    studioTitle: 'AI 图像工作台 (Studio)',
+    studioTitle: 'MetaOntic智能绘图',
     studioDesc: '工作台模块正在紧锣密鼓开发中。在此你将体验大图精修、变体生成 (Variations)、参数重调并一键将生成结果无缝插回 DSH 正在进行的对话。',
     studioTip: '💡 提示：目前你可以在“图库”中点击任意图片，在弹窗中进行查看、复制与下载。',
     compareTitle: '多模型横向对比 (Compare)',

@@ -55,7 +55,7 @@ function useShortcutVisible(scope: ShortcutVisibilityScope | undefined): boolean
 }
 
 const SHORTCUT_TEXT = {
-  zh: { open: '打开图像工作台', close: '关闭图像工作台' },
+  zh: { open: '打开MetaOntic智能绘图', close: '关闭MetaOntic智能绘图' },
   en: { open: 'Open Image Studio', close: 'Close Image Studio' },
 } as const
 

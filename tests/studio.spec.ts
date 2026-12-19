@@ -1113,7 +1113,7 @@ describe('generateFromStudio multi-image execution', () => {
         quality: '2K',
       },
       new AbortController().signal,
-    )).rejects.toThrow('Seedream 尚未配置 API Key，请先到 设置 > 插件 > 图像生成 配置')
+    )).rejects.toThrow('Seedream 尚未配置 API Key，请先到 设置 > 插件 > MetaOntic智能绘图 配置')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })

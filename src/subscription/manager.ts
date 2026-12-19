@@ -413,7 +413,7 @@ function extractErrorMessage(payload: unknown): string | undefined {
 
 function notLoggedInError(vendor: SubscriptionVendor): Error {
   const display = providerNameOf(vendor)
-  return new Error(`${display} 未登录：请到 设置 > 插件 > 图像生成 的订阅区完成登录`)
+  return new Error(`${display} 未登录：请到 设置 > 插件 > MetaOntic智能绘图 的订阅区完成登录`)
 }
 
 function escapeHtml(value: string): string {

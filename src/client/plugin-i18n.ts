@@ -3,14 +3,14 @@ import type { LocaleService } from './gallery-view.js'
 
 export const DICT = {
   zh: {
-    title: 'MetaOntic Image 图像生成',
+    title: 'MetaOntic智能绘图',
     description: '配置各 Provider 的 Key 与模型，并选择默认 Provider。',
     defaultProvider: '默认 Provider',
     defaultProviderHint: 'Agent 生图默认使用；Studio 与工具调用可临时指定其他 Provider。',
     settingsReadOnly: '设置由配置文件提供，只读；如需修改请编辑对应的配置来源。',
-    settingsLoading: '正在加载图像生成设置，请稍候。',
+    settingsLoading: '正在加载MetaOntic智能绘图设置，请稍候。',
     settingsRemote: '当前连接不支持保存到宿主，请在 DSH 本机页面修改设置。',
-    settingsUnavailable: '宿主尚未提供图像生成设置，请检查插件是否已启用及其加载日志。',
+    settingsUnavailable: '宿主尚未提供MetaOntic智能绘图设置，请检查插件是否已启用及其加载日志。',
     settingsIncompatible: '当前加载的设置库不支持保存。请将插件所在环境的 @deepseek-ai/schemastery 更新到 3.19.0 或兼容的 3.x 版本，并重启 DSH。',
     providerGoogle: 'Google Gemini',
     providerOpenAI: 'OpenAI',
@@ -159,8 +159,8 @@ export const DICT = {
     folder: '工作区文件夹',
     folderHint: '相对当前会话工作区的子目录；留空表示工作区根目录。',
     uiSection: '界面',
-    showPill: '在对话输入栏显示生图模型胶囊和图像工作台按钮',
-    showPillHint: '开启后，输入框工具行会显示生图模型胶囊和图像工作台图标：胶囊用于随手切换默认生图 Provider，图标用于打开或关闭右侧图像工作台；默认关闭。',
+    showPill: '在对话输入栏显示模型选择和「MetaOntic智能绘图」按钮',
+    showPillHint: '开启后，可在输入栏切换默认绘图服务，或点击「MetaOntic智能绘图」打开和关闭右侧工作台。',
     tldrawSection: '无限画布',
     tldrawLicenseKey: 'tldraw License Key',
     tldrawLicenseHint: 'tldraw 5 在 HTTPS 域名（非 localhost）的生产环境需要有效的许可证密钥；留空时无限画布仅能在开发环境使用，通过 HTTPS 部署会在约 5 秒后停止渲染。密钥可公开，会随前端下发并按部署域名校验。保存后重新打开工作台或刷新页面生效。',

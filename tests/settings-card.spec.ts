@@ -457,17 +457,17 @@ describe('settings card host state', () => {
 
   it('explains an unavailable namespace and refuses writes without claiming success', async () => {
     const form = formHarness('zh', {}, 'openai-compat', { writable: true, status: 'unavailable', mode: 'host' })
-    expect(form.cardText()).toContain('宿主尚未提供图像生成设置')
+    expect(form.cardText()).toContain('宿主尚未提供MetaOntic智能绘图设置')
     expect(form.disabled('保存')).toBe(true)
     form.save()
-    await vi.waitFor(() => expect(form.rowText()).toContain('宿主尚未提供图像生成设置'))
+    await vi.waitFor(() => expect(form.rowText()).toContain('宿主尚未提供MetaOntic智能绘图设置'))
     expect(form.setSetting).not.toHaveBeenCalled()
   })
 
   it('keeps an actual read-only document distinct from unavailable services', () => {
     const form = formHarness('zh', {}, 'openai-compat', { writable: false, status: 'ready', mode: 'host' })
     expect(form.cardText()).toContain('设置由配置文件提供')
-    expect(form.cardText()).not.toContain('宿主尚未提供图像生成设置')
+    expect(form.cardText()).not.toContain('宿主尚未提供MetaOntic智能绘图设置')
     expect(form.disabled('保存')).toBe(true)
   })
 })
