@@ -1,4 +1,51 @@
 export const PLUGIN_STYLE = `
+/* DSH puts artwork in the toolbar and the heading in its next sibling.
+   Only move artwork when this package's complete detail layout is present. */
+[data-plugin-detail="dsh-metaontic-image"]:has(> [data-window-drag] > [class$="_detailHead"] > [class$="_cardIcon"]):has(> [class$="_detailMain"] > [class$="_titleRow"] > h3) {
+  --ig-logo-size: 40px;
+  --ig-title-gap: 18px;
+  & > [data-window-drag] {
+    position: relative;
+    flex-flow: row wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  & > [data-window-drag] > [class$="_detailHead"] {
+    margin: 0;
+    margin-inline-start: auto;
+    position: static;
+  }
+  & > [data-window-drag] > [class$="_detailHead"] > [class$="_cardIcon"] {
+    position: absolute;
+    inset-inline-start: 0;
+    top: calc(100% + var(--ig-title-gap));
+    --card-icon-size: var(--ig-logo-size);
+    box-sizing: border-box;
+    width: var(--ig-logo-size);
+    height: var(--ig-logo-size);
+    background: white;
+    border-radius: 10px;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  & [class$="_cardIcon"] img { width: 100%; height: 100%; object-fit: contain; }
+  & > [class$="_detailMain"] {
+    margin-top: var(--ig-title-gap);
+  }
+  & > [class$="_detailMain"] > [class$="_titleRow"] {
+    padding-inline-start: calc(var(--ig-logo-size) + 10px);
+    align-items: center;
+  }
+  & > [class$="_detailMain"] > [class$="_titleRow"] > h3 {
+    display: flex;
+    align-items: center;
+    min-height: var(--ig-logo-size);
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  & [data-plugin-config] .dsh-ig-title { display: none; }
+}
 .dsh-ig-card{list-style:none;border:0;background:none;padding:0}
 .dsh-ig-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 0 6px}
 .dsh-ig-head-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
