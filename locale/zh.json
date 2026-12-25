@@ -2,6 +2,6 @@
   "meta": {
     "title": "MetaOntic智能绘图",
     "detail": "locale/plugin-detail.md",
-    "description": "在对话中生成和编辑图片，支持多模型对比、批量生成、图库、无限画布和本地 ComfyUI 工作流。"
+    "description": "在 DeepSeek Harness 对话中用文字生成图片、编辑参考图，支持多模型对比、批量生成、图库、无限画布和本地 ComfyUI 工作流。"
   }
 }
