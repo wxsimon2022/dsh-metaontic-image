@@ -1,6 +1,6 @@
 {
   "name": "dsh-metaontic-image",
-  "version": "0.0.11",
+  "version": "0.0.12",
   "description": "MetaOntic Image is a DeepSeek Harness (DSH) plugin for text-to-image generation, image editing and model comparison with cloud providers or local ComfyUI.",
   "type": "module",
   "repository": {
@@ -152,11 +152,12 @@
   },
   "packageManager": "pnpm@11.7.0",
   "releaseNotes": {
-    "version": "0.0.11",
+    "version": "0.0.12",
     "prerelease": false,
-    "publishedAt": "2026-12-19T05:37:26.752Z",
+    "publishedAt": "2026-12-25T14:46:47.899Z",
     "items": [
-      "优化：插件图标改为白底，设置页图标与名称同排居中，窄窗口下版本标签自动换行。"
+      "新增：英文使用指南和 llms.txt。",
+      "优化：完善中文文档、npm 包描述和 DSH 插件介绍，便于查找生图、编辑与模型对比功能。"
     ]
   }
 }
