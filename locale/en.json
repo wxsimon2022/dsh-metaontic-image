@@ -2,6 +2,6 @@
   "meta": {
     "title": "MetaOntic Image",
     "detail": "locale/plugin-detail.md",
-    "description": "Generate and edit images in chat, compare models, browse your gallery and arrange results on an infinite canvas."
+    "description": "Generate and edit images in DeepSeek Harness chat with cloud models or local ComfyUI. Compare models, generate batches and organize images on an infinite canvas."
   }
 }

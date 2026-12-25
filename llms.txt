@@ -1,0 +1,18 @@
+# MetaOntic Image (MetaOntic智能绘图)
+
+> dsh-metaontic-image is a DeepSeek Harness (DSH) plugin for text-to-image generation and reference image editing in chat using cloud providers or local ComfyUI workflows.
+
+The workbench supports model comparison, batch generation, a gallery and an infinite canvas. Image input, transparent backgrounds and GIF output depend on the provider and model.
+
+## Guides
+
+- [中文使用指南](https://github.com/wxsimon2022/dsh-metaontic-image/blob/master/README.md): 安装配置、文生图、参考图编辑、模型对比和常见问题。
+- [English guide](https://github.com/wxsimon2022/dsh-metaontic-image/blob/master/README.en.md): Cloud and ComfyUI setup, example prompts and troubleshooting.
+
+## Package and compatibility
+
+- [Source manifest](https://github.com/wxsimon2022/dsh-metaontic-image/blob/master/package.json): Package name, Node and DSH engine ranges, and peer dependencies on master.
+- [npm package](https://www.npmjs.com/package/dsh-metaontic-image): Published versions of dsh-metaontic-image.
+- [Contributor guide](https://github.com/wxsimon2022/dsh-metaontic-image/blob/master/CONTRIBUTING.md): Build, compatibility checks and bug report requirements.
+- [Security policy](https://github.com/wxsimon2022/dsh-metaontic-image/blob/master/SECURITY.md): Private reporting instructions.
+- [License](https://github.com/wxsimon2022/dsh-metaontic-image/blob/master/LICENSE): MIT.

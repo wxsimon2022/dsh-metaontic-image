@@ -1,7 +1,7 @@
 {
   "name": "dsh-metaontic-image",
   "version": "0.0.11",
-  "description": "MetaOntic Image adds image generation and editing to DeepSeek Harness with cloud providers and local ComfyUI.",
+  "description": "MetaOntic Image is a DeepSeek Harness (DSH) plugin for text-to-image generation, image editing and model comparison with cloud providers or local ComfyUI.",
   "type": "module",
   "repository": {
     "type": "git",
@@ -74,6 +74,14 @@
     "deepseek-harness",
     "dsh",
     "dsh-plugin",
+    "metaontic",
+    "text-to-image",
+    "image-to-image",
+    "image-editing",
+    "infinite-canvas",
+    "AI绘图",
+    "文生图",
+    "图生图",
     "ai-agent",
     "image-generation",
     "ai-image-generation",
