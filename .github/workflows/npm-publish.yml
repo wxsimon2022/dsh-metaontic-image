@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+# npm 10 can run prepare during pack --ignore-scripts, corrupting --json output.
+env:
+  RELEASE_NPM_VERSION: '11.21.3'
+
 # One npm release at a time. Push the next tag after the previous run finishes.
 concurrency:
   group: npm-publish-${{ github.repository }}
@@ -32,10 +36,24 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+      - name: Install and verify release npm
+        env:
+          NODE_AUTH_TOKEN: ''
+        run: |
+          npm install --global "npm@$RELEASE_NPM_VERSION" --ignore-scripts --no-audit --no-fund
+          hash -r
+          test "$(npm --version)" = "$RELEASE_NPM_VERSION"
       - name: Prepare package from tag and check npm version
         run: |
           node scripts/release.mjs prepare "$GITHUB_REF_NAME"
           node scripts/release.mjs registry "$GITHUB_REF_NAME"
+      - name: Check that npm pack skips prepare and emits only JSON
+        run: |
+          probe=$(mktemp -d)
+          cd "$probe"
+          echo '{"name":"pack-probe","version":"1.0.0","scripts":{"prepare":"echo unexpected-prepare && exit 1"}}' > package.json
+          npm pack --json --ignore-scripts --pack-destination "$RUNNER_TEMP" > "$RUNNER_TEMP/probe.json"
+          node -e "require('node:assert/strict').equal(require(process.argv[1])[0].name, 'pack-probe')" "$RUNNER_TEMP/probe.json"
       - name: Install locked dependencies
         run: |
           npm install --global pnpm@11.7.0 --ignore-scripts --no-audit --no-fund
@@ -83,8 +101,13 @@ jobs:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org/'
           package-manager-cache: false
-      - name: Install pinned npm CLI for OIDC
-        run: npm install --global npm@11.21.3 --ignore-scripts --no-audit --no-fund
+      - name: Install and verify release npm
+        env:
+          NODE_AUTH_TOKEN: ''
+        run: |
+          npm install --global "npm@$RELEASE_NPM_VERSION" --ignore-scripts --no-audit --no-fund
+          hash -r
+          test "$(npm --version)" = "$RELEASE_NPM_VERSION"
       - name: Download tested package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -129,6 +152,13 @@ jobs:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org/'
           package-manager-cache: false
+      - name: Install and verify release npm
+        env:
+          NODE_AUTH_TOKEN: ''
+        run: |
+          npm install --global "npm@$RELEASE_NPM_VERSION" --ignore-scripts --no-audit --no-fund
+          hash -r
+          test "$(npm --version)" = "$RELEASE_NPM_VERSION"
       - name: Download tested package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -148,12 +178,6 @@ jobs:
           plan=$(node scripts/release.mjs plan "$GITHUB_REF_NAME" "$RUNNER_TEMP/npm-release/pack.json")
           case "$plan" in current|promote) ;; *) exit 1 ;; esac
           echo "plan=$plan" >> "$GITHUB_OUTPUT"
-      - name: Install pinned npm CLI with OIDC dist-tag support
-        if: steps.latest.outputs.plan == 'promote'
-        env:
-          NODE_AUTH_TOKEN: ''
-        run: |
-          npm install --global npm@11.21.3 --ignore-scripts --no-audit --no-fund
       - name: Promote latest using npm Trusted Publishing
         if: steps.latest.outputs.plan == 'promote'
         env:
