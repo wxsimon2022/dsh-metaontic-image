@@ -47,7 +47,7 @@ React、JSX 运行时、React DOM 和 React DOM Client 由宿主提供。请保�
 
 ### 验收与恢复
 
-- verify 使用 Node 22、pnpm 11.7.0 和冻结锁文件，检查标签所属分支、版本、说明、类型、测试、构建及两套 DSH 安装。该任务没有 OIDC 写权限。
-- publish 再查 npm 版本，只上传 verify 验收过的同一份 tgz。发布和收尾均使用 Node 22 与 npm 11.21.3。
+- 三个阶段均使用 Node 22，安装并核对 npm 11.21.3。verify 先确认打包会跳过 prepare 且只输出 JSON，再用 pnpm 11.7.0 和冻结锁文件安装依赖，检查标签所属分支、版本、说明、类型、测试、构建及两套 DSH 安装。该任务没有 OIDC 写权限。
+- publish 再查 npm 版本，只上传 verify 验收过的同一份 tgz。
 - finalize 等待公开版本，核对 SHA512，必要时补推 latest 并复查。仅当内容一致且 latest 指向目标版本才算成功。
 - 上传后如审核超时或 latest 未生效，先检查 npm 审核状态和 dist-tag 权限，公开后仅重跑失败的 finalize。产物保留 7 天。若上传状态不明，先查 npm，切勿直接重跑全部任务。
