@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   compareVersions,
   validate,
+  forTag,
   plan,
   notesFor,
   publicReleaseNotes,
@@ -57,11 +58,29 @@ describe('tag publishing', () => {
 
   it('binds version, notes and exact stable tag', () => {
     validate(pkg, 'v0.0.12')
-    for (const tag of ['v0.0.13', '0.0.12', 'v0.0.12-beta', 'v0.0.012']) {
+    for (const tag of ['v0.0.13', 'v0.0.12-beta', 'v0.0.012']) {
       expect(() => validate(pkg, tag)).toThrow()
     }
     expect(() => validate({ ...pkg, version: '0.0.13' }, 'v0.0.13')).toThrow()
     expect(() => validate({ ...pkg, name: 'other' }, 'v0.0.12')).toThrow()
+  })
+
+  it.each(['0.0.13', 'v0.0.13'])('builds %s without reusing old release notes', tag => {
+    const prepared = forTag(pkg, tag)
+    expect(prepared.version).toBe('0.0.13')
+    expect(prepared.releaseNotes.version).toBe(prepared.version)
+    expect(prepared.releaseNotes.items).not.toEqual(pkg.releaseNotes.items)
+    expect(pkg.version).toBe('0.0.12')
+  })
+
+  it('keeps custom notes for the target version', () => {
+    expect(forTag(pkg, 'v0.0.12').releaseNotes.items).toEqual(pkg.releaseNotes.items)
+  })
+
+  it('rejects malformed tags, prereleases and rollback', () => {
+    for (const tag of ['vv0.0.13', '0.0.13-beta', 'v0.0.013', '0.0.11', '0.0.100', 'other', '']) {
+      expect(() => forTag(pkg, tag)).toThrow()
+    }
   })
 
   it('allows only the next public version even when latest is stale', () => {

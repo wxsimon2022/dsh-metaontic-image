@@ -3,7 +3,8 @@ name: Publish npm on version tag
 on:
   push:
     tags:
-      - 'v*'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+'
 
 permissions:
   contents: read
@@ -31,9 +32,9 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
-      - name: Validate tag, notes and registry version
+      - name: Prepare package from tag and check npm version
         run: |
-          node scripts/release.mjs validate "$GITHUB_REF_NAME"
+          node scripts/release.mjs prepare "$GITHUB_REF_NAME"
           node scripts/release.mjs registry "$GITHUB_REF_NAME"
       - name: Install locked dependencies
         run: |
