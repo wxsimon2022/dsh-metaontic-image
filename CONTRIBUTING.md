@@ -31,31 +31,19 @@ React、JSX 运行时、React DOM 和 React DOM Client 由宿主提供。请保�
 
 ## npm 标签发布
 
-唯一正式发布入口为 `.github/workflows/npm-publish.yml`。本地只准备版本和说明，禁止本地发布、移动已有标签或重复上传 npm 已接收的版本。
+唯一正式发布入口为 `.github/workflows/npm-publish.yml`。标签决定 npm 版本，禁止本地发布、移动已有标签或重复上传 npm 已接收的版本。
 
 ### 首次配置
 
-- 在 GitHub 创建 `npm-publish` Environment，限制部署来源为受保护的版本标签，并限制谁可以创建、修改和删除 `v*` 标签。
+- 在 GitHub 创建 `npm-publish` Environment，仅添加 Tag 规则 `v*` 和 `[0-9]*.[0-9]*.[0-9]*`，不允许分支部署。限制谁可以创建、修改和删除这两类标签。
 - 在 [npm 包设置](https://www.npmjs.com/package/dsh-metaontic-image/access) 绑定 GitHub Actions Trusted Publisher。组织或用户填 `wxsimon2022`，仓库填 `dsh-metaontic-image`，文件名填 `npm-publish.yml`，环境填 `npm-publish`。授权 publish 和 dist-tag，使用 OIDC，无需长期 Token。
 
 ### 正式发版
 
 1. 获得发版授权后检查最新 master、远端标签、Actions 和 npm Versions（含审核中版本）。一次只推一个新标签。以 npm 最高正式版为基准严格递增，例如 0.0.99 → 0.1.0、0.9.99 → 1.0.0。
-2. 同步修改 package.json 的 version 和 releaseNotes（version、prerelease 为 false、publishedAt 为本次 ISO 时间、items 仅用「新增：」和「优化：」，正文共最多 100 字）。提交并合入 master。pnpm 锁文件无根包版本字段，无依赖变化时不改锁。
-3. 在更新后的干净 master 执行以下命令。校验脚本只读，最后一行才触发正式发布。
-
-```bash
-set -e
-git switch master
-git pull --ff-only origin master
-test -z "$(git status --porcelain)"
-test "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)"
-tag="v$(node -p "require('./package.json').version")"
-npm run release:check -- "$tag"
-node scripts/release.mjs registry "$tag"
-git tag -a "$tag" -m "$tag"
-git push origin "refs/tags/$tag"
-```
+2. 在 GitHub Releases 新建标签，Target 选择包含本工作流的最新 master。也可以直接推送 Git 标签。正式版支持 `v0.0.13` 或 `0.0.13`，同一版本只创建其中一个。新建标签的 push 触发发布，编辑 Release 或使用已有标签不会补触发。
+3. 无需改 package.json。工作流剥离可选的 v 前缀，在构建目录写入 version、releaseNotes.version 和时间，不回写 master。若提前在 releaseNotes 中填写了对应版本的 items，则保留自定义说明（新增、优化两类，正文共最多 100 字），否则生成通用版本说明。GitHub Release 正文不会自动复制进 npm 包。
+4. 预检查可运行 `npm run release:check -- v0.0.13` 和 `node scripts/release.mjs registry v0.0.13`，将示例标签替换为实际目标。前者仅校验格式和本地说明，后者校验 npm 顺序。两者均不改文件、不发布。以 npm 最高正式版本确定下一版，不根据 master 中的版本号推算。
 
 ### 验收与恢复
 

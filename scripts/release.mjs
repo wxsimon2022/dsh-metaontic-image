@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -82,10 +82,27 @@ export function isSupportedNode(version = process.versions.node) {
 }
 
 
+// The tag is authoritative. Only the unprivileged build writes its local manifest.
+export function forTag(source, tag, now = new Date()) {
+  assert.equal(typeof tag, 'string')
+  const version = tag.replace(/^v/, '')
+  assert.ok(isValidStableVersion(version), 'Expected X.Y.Z or vX.Y.Z')
+  assert.ok(compareVersions(version, source.version) >= 0, 'Tag predates source version')
+  const items = source.releaseNotes?.version === version
+    ? source.releaseNotes.items
+    : [`优化：更新 MetaOntic Image 安装包至 ${version}。`]
+  const pkg = {
+    ...source, version,
+    releaseNotes: { version, prerelease: false, publishedAt: now.toISOString(), items },
+  }
+  validate(pkg, tag)
+  return pkg
+}
+
 export function validate(pkg, tag) {
   assert.equal(pkg.name, name)
   assert.ok(isValidStableVersion(pkg.version))
-  assert.equal(tag, 'v' + pkg.version)
+  assert.ok(tag === pkg.version || tag === 'v' + pkg.version)
   assert.equal(pkg.releaseNotes.version, pkg.version)
   assert.equal(pkg.releaseNotes.prerelease, false)
   notesFor(pkg.releaseNotes.items)
@@ -131,9 +148,12 @@ async function registry() {
 }
 
 async function main([command, tag, file]) {
-  const pkg = json('package.json')
+  const pkg = forTag(json('package.json'), tag)
   const { version } = pkg
-  validate(pkg, tag)
+  if (command === 'prepare') {
+    writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n')
+    return
+  }
   if (command === 'validate') return
   if (command === 'registry') return plan(await registry(), version)
   const integrity = checkPack(file, version)
