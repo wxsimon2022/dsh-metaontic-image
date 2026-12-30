@@ -117,6 +117,8 @@ export function plan(metadata, version, integrity) {
   const latest = metadata['dist-tags'].latest
   assert.ok(isValidStableVersion(latest) && compareVersions(latest, version) <= 0, 'Refusing latest rollback')
   if (!integrity) {
+    // Both 0.0.13 tags were consumed by failed releases. Preserve them.
+    if (highest === '0.0.12' && latest === highest && version === '0.0.14') return
     validateVersionAdvance(version, highest)
     return
   }

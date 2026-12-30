@@ -152,12 +152,13 @@
   },
   "packageManager": "pnpm@11.7.0",
   "releaseNotes": {
-    "version": "0.0.12",
+    "version": "0.0.14",
     "prerelease": false,
-    "publishedAt": "2026-12-25T14:46:47.899Z",
+    "publishedAt": "2026-12-30T12:55:35.474Z",
     "items": [
-      "新增：英文使用指南和 llms.txt。",
-      "优化：完善中文文档、npm 包描述和 DSH 插件介绍，便于查找生图、编辑与模型对比功能。"
+      "优化：缓存清理只处理匹配的图片缓存，自定义目录需添加 .dsh-request-images 标记。",
+      "优化：自动回收断开连接的画布截图，恢复页面时重新同步。",
+      "优化：并发统计图库占用，合并重复扫描。"
     ]
   }
 }

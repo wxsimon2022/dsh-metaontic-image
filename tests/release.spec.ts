@@ -89,6 +89,13 @@ describe('tag publishing', () => {
     expect(() => plan(registry, '0.0.14')).toThrow()
   })
 
+  it('allows the reserved 0.0.13 gap only from current 0.0.12', () => {
+    const current = { ...registry, 'dist-tags': { latest: '0.0.12' } }
+    plan(current, '0.0.14')
+    expect(() => plan(current, '0.0.15')).toThrow()
+    expect(() => plan({ ...current, versions: { ...current.versions, '0.0.14': {} } }, '0.0.14')).toThrow()
+  })
+
   it('waits for review and promotes only matching bytes', () => {
     expect(plan(registry, '0.0.13', 'sha512-good')).toBe('pending')
     expect(() => plan(registry, '0.0.12', 'sha512-bad')).toThrow(/SHA512/)
