@@ -1,0 +1,210 @@
+name: Publish npm on version tag
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+# npm 10 can run prepare during pack --ignore-scripts, corrupting --json output.
+env:
+  RELEASE_NPM_VERSION: '11.21.3'
+
+# One npm release at a time. Push the next tag after the previous run finishes.
+concurrency:
+  group: npm-publish-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'wxsimon2022/dsh-metaontic-image' && github.ref_type == 'tag' && github.event.created == true && github.event.deleted == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout tagged sources
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Ensure release commit is on master
+        run: git merge-base --is-ancestor HEAD refs/remotes/origin/master
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install and verify release npm
+        env:
+          NODE_AUTH_TOKEN: ''
+        run: |
+          npm install --global "npm@$RELEASE_NPM_VERSION" --ignore-scripts --no-audit --no-fund
+          hash -r
+          test "$(npm --version)" = "$RELEASE_NPM_VERSION"
+      - name: Prepare package from tag and check npm version
+        run: |
+          node scripts/release.mjs prepare "$GITHUB_REF_NAME"
+          node scripts/release.mjs registry "$GITHUB_REF_NAME"
+      - name: Check that npm pack skips prepare and emits only JSON
+        run: |
+          probe=$(mktemp -d)
+          cd "$probe"
+          echo '{"name":"pack-probe","version":"1.0.0","scripts":{"prepare":"echo unexpected-prepare && exit 1"}}' > package.json
+          npm pack --json --ignore-scripts --pack-destination "$RUNNER_TEMP" > "$RUNNER_TEMP/probe.json"
+          node -e "require('node:assert/strict').equal(require(process.argv[1])[0].name, 'pack-probe')" "$RUNNER_TEMP/probe.json"
+      - name: Install locked dependencies
+        run: |
+          npm install --global pnpm@11.7.0 --ignore-scripts --no-audit --no-fund
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build and test
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Validate and build release tarball
+        run: |
+          npm pack --dry-run --ignore-scripts
+          mkdir -p "$RUNNER_TEMP/npm-release"
+          npm pack --json --ignore-scripts --pack-destination "$RUNNER_TEMP/npm-release" > "$RUNNER_TEMP/npm-release/pack.json"
+          node scripts/release.mjs pack "$GITHUB_REF_NAME" "$RUNNER_TEMP/npm-release/pack.json"
+          npm run pack:check -- "$RUNNER_TEMP/npm-release/dsh-metaontic-image-${GITHUB_REF_NAME#v}.tgz"
+          cd "$RUNNER_TEMP/npm-release"
+          sha256sum "dsh-metaontic-image-${GITHUB_REF_NAME#v}.tgz" pack.json > SHA256SUMS
+      - name: Upload tested package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: npm-release
+          path: ${{ runner.temp }}/npm-release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.repository == 'wxsimon2022/dsh-metaontic-image' && github.ref_type == 'tag' && github.event.created == true && github.event.deleted == false
+    needs: verify
+    permissions:
+      contents: read
+      id-token: write # OIDC for npm upload; verify has no token permission
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Configure this environment to permit only protected release tags.
+    environment: npm-publish
+    steps:
+      - name: Checkout release validation code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up npm registry
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org/'
+          package-manager-cache: false
+      - name: Install and verify release npm
+        env:
+          NODE_AUTH_TOKEN: ''
+        run: |
+          npm install --global "npm@$RELEASE_NPM_VERSION" --ignore-scripts --no-audit --no-fund
+          hash -r
+          test "$(npm --version)" = "$RELEASE_NPM_VERSION"
+      - name: Download tested package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: npm-release
+          path: ${{ runner.temp }}/npm-release/
+      - name: Verify artifact integrity and registry version again
+        run: |
+          cd "$RUNNER_TEMP/npm-release"
+          sha256sum --check SHA256SUMS
+          cd "$GITHUB_WORKSPACE"
+          node scripts/release.mjs pack "$GITHUB_REF_NAME" "$RUNNER_TEMP/npm-release/pack.json"
+          node scripts/release.mjs registry "$GITHUB_REF_NAME"
+      - name: Publish using npm Trusted Publishing
+        # No npm secret is provided or used for the normal path.
+        env:
+          NODE_AUTH_TOKEN: ''
+        run: |
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            echo "::error::GitHub OIDC is unavailable. Check publish job id-token permission."
+            exit 1
+          fi
+          npm publish "$RUNNER_TEMP/npm-release/dsh-metaontic-image-${GITHUB_REF_NAME#v}.tgz" --ignore-scripts --access public --tag latest --registry https://registry.npmjs.org/
+
+  # An accepted npm upload is not yet a publicly installable release. Isolate
+  # review / dist-tag finalization so rerunning it never invokes npm publish.
+  finalize:
+    needs: publish
+    permissions:
+      contents: read
+      id-token: write # only needed if latest requires explicit OIDC promotion
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: npm-publish
+    steps:
+      - name: Checkout release validation code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up npm registry
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org/'
+          package-manager-cache: false
+      - name: Install and verify release npm
+        env:
+          NODE_AUTH_TOKEN: ''
+        run: |
+          npm install --global "npm@$RELEASE_NPM_VERSION" --ignore-scripts --no-audit --no-fund
+          hash -r
+          test "$(npm --version)" = "$RELEASE_NPM_VERSION"
+      - name: Download tested package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: npm-release
+          path: ${{ runner.temp }}/npm-release/
+      - name: Check original artifact integrity
+        run: |
+          cd "$RUNNER_TEMP/npm-release"
+          sha256sum --check SHA256SUMS
+          cd "$GITHUB_WORKSPACE"
+          node scripts/release.mjs pack "$GITHUB_REF_NAME" "$RUNNER_TEMP/npm-release/pack.json"
+      - name: Wait for npm review and verify public package integrity
+        run: node scripts/release.mjs verify "$GITHUB_REF_NAME" "$RUNNER_TEMP/npm-release/pack.json"
+      - name: Determine latest promotion
+        id: latest
+        run: |
+          plan=$(node scripts/release.mjs plan "$GITHUB_REF_NAME" "$RUNNER_TEMP/npm-release/pack.json")
+          case "$plan" in current|promote) ;; *) exit 1 ;; esac
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
+      - name: Promote latest using npm Trusted Publishing
+        if: steps.latest.outputs.plan == 'promote'
+        env:
+          NODE_AUTH_TOKEN: ''
+        run: |
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            echo '::error::GitHub OIDC unavailable for latest promotion.'
+            exit 1
+          fi
+          # Fresh read before the only tag mutation. Never roll back a newer release.
+          plan=$(node scripts/release.mjs plan "$GITHUB_REF_NAME" "$RUNNER_TEMP/npm-release/pack.json")
+          if [ "$plan" = promote ]; then
+            npm dist-tag add "dsh-metaontic-image@${GITHUB_REF_NAME#v}" latest --registry https://registry.npmjs.org/
+          elif [ "$plan" != current ]; then
+            exit 1
+          fi
+      - name: Confirm latest and public package integrity
+        id: confirmed
+        run: node scripts/release.mjs verify-latest "$GITHUB_REF_NAME" "$RUNNER_TEMP/npm-release/pack.json"
+      - name: Summarize finalization
+        if: always()
+        env:
+          CONFIRMED: ${{ steps.confirmed.outcome }}
+        run: |
+          if [ "$CONFIRMED" = success ]; then
+            echo "## ✅ ${GITHUB_REF_NAME} publicly available and latest verified" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## ⚠️ Upload accepted; public release / latest not fully confirmed" >> "$GITHUB_STEP_SUMMARY"
+            echo "Check the npm package Versions tab. Re-run **only the failed finalize job**; never re-publish an accepted version or move its Git tag." >> "$GITHUB_STEP_SUMMARY"
+          fi
