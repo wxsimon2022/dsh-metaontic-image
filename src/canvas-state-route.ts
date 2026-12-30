@@ -49,6 +49,15 @@ export async function serveCanvasState(req: IncomingMessage, res: ServerResponse
   } catch (error) {
     return jsonError(res, error instanceof Error && error.message === 'request-too-large' ? 413 : 400, 'invalid-request')
   }
+  const record = plainRecord(body)
+  if (record?.heartbeat === true) {
+    const id = boundedString(record.clientInstance, 1, MAX_CLIENT_INSTANCE_CHARS)
+    if (!id || !nonNegativeInteger(record.sequence)) return jsonError(res, 400, 'invalid-heartbeat')
+    if (!deps.mirror.renew(id, record.sequence)) return jsonError(res, 409, 'snapshot-required')
+    res.writeHead(204)
+    res.end()
+    return
+  }
   const push = parseCanvasStatePush(body)
   if (push === undefined) return jsonError(res, 400, 'invalid-canvas-state')
 

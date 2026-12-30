@@ -29,32 +29,32 @@ export function resolveAttachmentsRoot(home = resolveDshHome()): string {
   return join(home, 'attachments', 'v1', 'objects')
 }
 
-async function scanTree(root: string): Promise<TreeScan> {
-  try {
-    const entries = await readdir(root, { recursive: true, withFileTypes: true })
-    const files: { name: string; bytes: number }[] = []
-    let bytes = 0
-    for (const entry of entries) {
+async function scanTree(root: string, keepNames: boolean): Promise<TreeScan> {
+  const result: TreeScan = { count: 0, bytes: 0, files: [] }
+  const entries = await readdir(root, { recursive: true, withFileTypes: true }).catch(() => [])
+  let next = 0
+  async function worker(): Promise<void> {
+    while (next < entries.length) {
+      const entry = entries[next++]!
       if (!entry.isFile()) continue
-      const parent = (entry as unknown as { parentPath?: string }).parentPath ?? root
-      try {
-        const info = await stat(join(parent, entry.name))
-        bytes += info.size
-        files.push({ name: entry.name, bytes: info.size })
-      } catch {
-        // A file can disappear between readdir and stat; ignore it.
-      }
+      const info = await stat(join(entry.parentPath, entry.name)).catch(() => undefined)
+      if (!info?.isFile()) continue
+      result.count++
+      result.bytes += info.size
+      if (keepNames) result.files.push({ name: entry.name, bytes: info.size })
     }
-    return { count: files.length, bytes, files }
-  } catch {
-    return { count: 0, bytes: 0, files: [] }
   }
+  await Promise.all(Array.from({ length: Math.min(8, entries.length) }, worker))
+  return result
 }
 
-let baseCache: { at: number; attachments: TreeScan; requestImages: TreeScan; requestImagesRoot: string } | null = null
+type ScanPair = [TreeScan, TreeScan]
+let baseCache: { at: number; key: string; scans: ScanPair } | null = null
+const pending = new Map<string, Promise<ScanPair>>()
 
 /** Drop the cached directory scan (used by tests and a manual refresh). */
 export function resetStorageStatsCache(): void {
+  pending.clear()
   baseCache = null
 }
 
@@ -69,12 +69,22 @@ export async function collectStorageStats(
   const injected = options.attachmentsRoot !== undefined
   const attachmentsRoot = options.attachmentsRoot ?? resolveAttachmentsRoot()
   const requestImagesRoot = options.requestImagesRoot ?? resolveRequestImageCacheDir(resolveDshHome())
-  if (!injected && baseCache !== null && baseCache.requestImagesRoot === requestImagesRoot && now - baseCache.at < ttl) {
-    return buildStats(baseCache.attachments, baseCache.requestImages, attachmentIds, now)
+  const key = JSON.stringify([attachmentsRoot, requestImagesRoot])
+  if (!injected && baseCache?.key === key && now - baseCache.at < ttl) {
+    return buildStats(...baseCache.scans, attachmentIds, baseCache.at)
   }
-  const [attachments, requestImages] = await Promise.all([scanTree(attachmentsRoot), scanTree(requestImagesRoot)])
-  if (!injected) baseCache = { at: now, attachments, requestImages, requestImagesRoot }
-  return buildStats(attachments, requestImages, attachmentIds, now)
+  let task = pending.get(key)
+  if (!task) {
+    task = Promise.all([scanTree(attachmentsRoot, true), scanTree(requestImagesRoot, false)])
+    pending.set(key, task)
+  }
+  try {
+    const scans = await task
+    if (!injected && pending.get(key) === task) baseCache = { at: now, key, scans }
+    return buildStats(...scans, attachmentIds, now)
+  } finally {
+    if (pending.get(key) === task) pending.delete(key)
+  }
 }
 
 function buildStats(attachments: TreeScan, requestImages: TreeScan, attachmentIds: Iterable<string>, now: number): StorageStats {

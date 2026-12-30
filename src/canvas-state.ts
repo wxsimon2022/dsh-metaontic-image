@@ -111,9 +111,27 @@ function freshestEntry(entries: Iterable<CanvasMirrorEntry>): CanvasMirrorEntry 
  * pushes under its own `clientInstance` id and `latest()` reads the freshest.
  */
 export class CanvasMirror {
-  private readonly entries = new Map<string, CanvasMirrorEntry>()
+  private readonly entries = new Map<string, CanvasMirrorEntry & { lastSeen: number }>()
   private readonly sequences = new Map<string, { value: number; receivedAt: number }>()
   private nextSeq = 0
+
+  sweep(now = Date.now()): void {
+    for (const [id, entry] of this.entries) {
+      if (now - entry.lastSeen >= 5 * 60_000) this.entries.delete(id)
+    }
+    for (const [id, item] of this.sequences) {
+      if (!this.entries.has(id) && now - item.receivedAt >= 5 * 60_000) this.sequences.delete(id)
+    }
+  }
+
+  /** Renew only the acknowledged snapshot, without changing active canvas order. */
+  renew(id: string, sequence: number): boolean {
+    this.sweep()
+    const entry = this.entries.get(id)
+    if (!entry || this.sequences.get(id)?.value !== sequence) return false
+    entry.lastSeen = Date.now()
+    return true
+  }
 
   /**
    * Apply one validated push. A disconnect removes the instance; an unchanged
@@ -121,11 +139,7 @@ export class CanvasMirror {
    * still view them while unrelated canvas edits keep flowing in.
    */
   apply(push: CanvasStatePush, selectionImage?: CanvasSelectionImage): void {
-    // Keep short-lived disconnect tombstones so an older in-flight upload
-    // cannot resurrect a closed canvas or replace a newer selection.
-    for (const [id, item] of this.sequences) {
-      if (Date.now() - item.receivedAt > 5 * 60_000) this.sequences.delete(id)
-    }
+    this.sweep()
     if (push.sequence !== undefined) {
       if (push.sequence <= (this.sequences.get(push.clientInstance)?.value ?? -1)) return
       this.sequences.set(push.clientInstance, { value: push.sequence, receivedAt: Date.now() })
@@ -144,7 +158,10 @@ export class CanvasMirror {
     const keepImage = push.selectionStatus !== 'preparing' && previous !== undefined && previous.selectionSignature === selectionSignature
       ? previous.selectionImage
       : undefined
+    // Insertion order tracks real edits, independent of heartbeats.
+    this.entries.delete(push.clientInstance)
     this.entries.set(push.clientInstance, {
+      lastSeen: Date.now(),
       clientInstance: push.clientInstance,
       connected: true,
       nodeCount: push.nodeCount,
@@ -162,10 +179,18 @@ export class CanvasMirror {
       seq: ++this.nextSeq,
       updatedAt: push.updatedAt,
     })
+    let bytes = 0
+    for (const entry of this.entries.values()) bytes += entry.selectionImage?.data.byteLength ?? 0
+    for (const [id, entry] of this.entries) {
+      if (this.entries.size <= 32 && bytes <= 64 * 1024 * 1024) break
+      bytes -= entry.selectionImage?.data.byteLength ?? 0
+      this.entries.delete(id)
+    }
   }
 
   /** The freshest connected canvas entry, or undefined. */
   latest(): CanvasMirrorEntry | undefined {
+    this.sweep()
     return freshestEntry(this.entries.values())
   }
 

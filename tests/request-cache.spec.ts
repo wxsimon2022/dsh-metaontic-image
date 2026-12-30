@@ -9,6 +9,7 @@ const roots: string[] = []
 
 async function makeRoot(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'dsh-request-cache-'))
+  await writeFile(join(root, '.dsh-request-images'), '')
   roots.push(root)
   return root
 }
@@ -16,7 +17,7 @@ async function makeRoot(): Promise<string> {
 async function writeVariant(root: string, bucket: string, name: string, bytes: number, ageMs: number): Promise<string> {
   const dir = join(root, bucket)
   await mkdir(dir, { recursive: true })
-  const path = join(dir, name)
+  const path = join(dir, bucket + Buffer.from(name).toString('hex').padEnd(62, '0'))
   await writeFile(path, Buffer.alloc(bytes, 0x61))
   const when = new Date(Date.now() - ageMs)
   await utimes(path, when, when)
@@ -69,11 +70,29 @@ describe('request-image cache pruning', () => {
     const root = await makeRoot()
     const outside = await makeRoot()
     const target = await writeVariant(outside, 'ab', 'original', 100, 20 * DAY)
-    await symlink(join(outside, 'ab'), join(root, 'linked-dir'), process.platform === 'win32' ? 'junction' : 'dir')
+    await symlink(join(outside, 'ab'), join(root, 'ab'), process.platform === 'win32' ? 'junction' : 'dir')
     if (process.platform !== 'win32') await symlink(target, join(root, 'linked-file'), 'file')
     const stats = await pruneRequestImageCache({ dir: root, ttlMs: 14 * DAY, maxBytes: 0 })
     expect(stats.scanned).toBe(0)
     expect(existsSync(target)).toBe(true)
+  })
+
+  it('requires explicit opt-in for custom paths and ignores unrelated files', async () => {
+    const root = await makeRoot()
+    const variant = await writeVariant(root, 'ab', 'old', 12, 20 * DAY)
+    const marker = join(root, '.dsh-request-images')
+    await rm(marker)
+    expect((await pruneRequestImageCache({ dir: root })).removed).toBe(0)
+    expect(existsSync(variant)).toBe(true)
+    await writeFile(marker, '')
+    const unrelated = ['notes.txt', 'cd'.repeat(32), 'ab'.repeat(32) + '.tmp']
+    for (const name of unrelated) {
+      const path = join(root, 'ab', name)
+      await writeFile(path, 'keep')
+      await utimes(path, 1, 1)
+    }
+    expect((await pruneRequestImageCache({ dir: root })).removed).toBe(1)
+    for (const name of unrelated) expect(existsSync(join(root, 'ab', name))).toBe(true)
   })
 
   it('ignores a missing cache directory', async () => {

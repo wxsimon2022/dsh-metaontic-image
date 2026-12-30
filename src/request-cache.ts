@@ -1,7 +1,7 @@
 /** Bounded maintenance for the attachment backend's request-image cache. */
-import { lstat, readdir, realpath, stat, unlink } from 'node:fs/promises'
+import { lstat, readdir, realpath, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 /** Default retention for request-image variants. */
 export const DEFAULT_REQUEST_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000
@@ -10,7 +10,7 @@ export const DEFAULT_REQUEST_CACHE_MAX_BYTES = 256 * 1024 * 1024
 /** Never touch variants younger than this: a request may still be in flight. */
 export const DEFAULT_REQUEST_CACHE_KEEP_MS = 60 * 60 * 1000
 /** The cache layout is <dir>/<2 hex>/<variant hash>; two levels are enough. */
-const MAX_DEPTH = 2
+const CACHE_MARKER = '.dsh-request-images'
 
 export interface RequestCachePruneOptions {
   /** Absolute request-image cache root. */
@@ -57,7 +57,7 @@ function comparable(path: string): string {
 }
 
 function isWithin(path: string, root: string): boolean {
-  return path === root || path.startsWith(root + sep)
+  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)
 }
 
 /** Resolve through junctions/symlinks, falling back to the nearest existing ancestor. */
@@ -110,11 +110,17 @@ export async function pruneRequestImageCache(options: RequestCachePruneOptions):
   // Pin the root once; resolving it again inside the overlap check leaves a
   // swap window between the two resolutions.
   const cacheRoot = await canonicalPath(options.dir)
-  if (await overlapsProtectedRoot(cacheRoot, protectedRoots)) {
-    return { scanned: 0, removed: 0, freedBytes: 0, remainingBytes: 0 }
+  const empty = { scanned: 0, removed: 0, freedBytes: 0, remainingBytes: 0 }
+  if (!isAbsolute(options.dir) || dirname(cacheRoot) === cacheRoot || isWithin(await canonicalPath(homedir()), cacheRoot)
+    || await overlapsProtectedRoot(cacheRoot, protectedRoots)) return empty
+  // A custom path can point at an unrelated content-addressed store.
+  // Only its owner may opt in. Never create the marker during cleanup.
+  if (cacheRoot !== comparable(resolveRequestImageCacheDir())) {
+    const marker = await lstat(join(cacheRoot, CACHE_MARKER)).catch(() => undefined)
+    if (!marker?.isFile()) return empty
   }
   const files: CacheFile[] = []
-  await collect(options.dir, 0, files, cacheRoot)
+  await collect(cacheRoot, files)
 
   let remainingBytes = files.reduce((sum, file) => sum + file.bytes, 0)
   const protectedAfter = now - keepMs
@@ -147,7 +153,8 @@ export async function pruneRequestImageCache(options: RequestCachePruneOptions):
       // Re-check immediately before unlink: a path that was a regular file
       // during collect may have been swapped for a symlink/junction since.
       const latest = await lstat(file.path)
-      if (latest.isSymbolicLink() || !latest.isFile() || !isWithin(await canonicalPath(file.path), cacheRoot)) {
+      if (latest.isSymbolicLink() || !latest.isFile() || latest.mtimeMs !== file.mtimeMs
+        || latest.size !== file.bytes || comparable(await realpath(file.path)) !== comparable(file.path)) {
         remainingBytes += file.bytes
         continue
       }
@@ -163,35 +170,17 @@ export async function pruneRequestImageCache(options: RequestCachePruneOptions):
   return { scanned: files.length, removed, freedBytes, remainingBytes }
 }
 
-async function collect(dir: string, depth: number, out: CacheFile[], cacheRoot: string): Promise<void> {
-  let entries
-  try {
-    entries = await readdir(dir, { withFileTypes: true })
-  } catch {
-    return
-  }
-  for (const entry of entries) {
-    const path = join(dir, entry.name)
-    let info
-    try {
-      info = await lstat(path)
-    } catch {
-      continue
-    }
-    if (info.isSymbolicLink()) continue
-    if (info.isDirectory()) {
-      if (depth >= MAX_DEPTH) continue
-      if (!isWithin(await canonicalPath(path), cacheRoot)) continue
-      await collect(path, depth + 1, out, cacheRoot)
-      continue
-    }
-    if (!info.isFile()) continue
-    if (!isWithin(await canonicalPath(path), cacheRoot)) continue
-    try {
-      const latest = await stat(path)
-      out.push({ path, bytes: latest.size, mtimeMs: latest.mtimeMs })
-    } catch {
-      // Raced with a writer or a concurrent prune: skip.
+async function collect(root: string, out: CacheFile[]): Promise<void> {
+  const buckets = await readdir(root, { withFileTypes: true }).catch(() => [])
+  for (const bucket of buckets) {
+    if (!bucket.isDirectory() || !/^[a-f0-9]{2}$/.test(bucket.name)) continue
+    const dir = join(root, bucket.name)
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.startsWith(bucket.name) || !/^[a-f0-9]{64}$/.test(entry.name)) continue
+      const path = join(dir, entry.name)
+      const info = await lstat(path).catch(() => undefined)
+      if (info?.isFile()) out.push({ path, bytes: info.size, mtimeMs: info.mtimeMs })
     }
   }
 }

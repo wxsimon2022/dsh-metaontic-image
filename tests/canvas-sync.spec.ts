@@ -54,3 +54,28 @@ describe('canvas selection sync', () => {
     stop()
   })
 })
+
+it('renews without uploading images and stops on disposal', async () => {
+  vi.useFakeTimers()
+  const f = fixture(2)
+  const stop = startCanvasSync(f.editor)
+  await vi.advanceTimersByTimeAsync(60_000)
+  const snapshot = f.pushes.at(-2)
+  expect(f.pushes.at(-1)).toEqual({ heartbeat: true, clientInstance: snapshot.clientInstance, sequence: snapshot.sequence })
+  stop()
+  const count = f.pushes.length
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(f.pushes).toHaveLength(count)
+})
+
+it('resends the prepared snapshot when the host has expired it', async () => {
+  vi.useFakeTimers()
+  const f = fixture(2)
+  const stop = startCanvasSync(f.editor)
+  await vi.advanceTimersByTimeAsync(2000)
+  const snapshot = f.pushes.at(-1)
+  f.fetchMock.mockResolvedValueOnce(new Response(null, { status: 409 }))
+  await vi.advanceTimersByTimeAsync(58_000)
+  expect(f.pushes.at(-1)).toMatchObject({ sequence: snapshot.sequence + 1, selectionImage: snapshot.selectionImage })
+  stop()
+})

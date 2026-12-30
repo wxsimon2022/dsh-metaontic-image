@@ -50,3 +50,14 @@ describe('storage stats', () => {
     expect(stats.orphans.count).toBe(0)
   })
 })
+
+it('shares concurrent scans while keeping caller references separate', async () => {
+  const attachmentsRoot = await makeRoot()
+  const requestImagesRoot = await makeRoot()
+  await Promise.all(Array.from({ length: 40 }, (_, i) => writeFile(join(attachmentsRoot, String(i)), 'a')))
+  const [first, second] = await Promise.all([['0'], []].map(ids =>
+    collectStorageStats(ids, { attachmentsRoot, requestImagesRoot })))
+  expect(first?.attachments).toEqual({ count: 40, bytes: 40 })
+  expect(first?.orphans.count).toBe(39)
+  expect(second?.orphans.count).toBe(40)
+})

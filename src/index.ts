@@ -231,6 +231,11 @@ export function apply(ctx: Context, config: Config = {}): void {
   // route, read by the canvas tools, the edit_image canvas_selection source,
   // and the system-prompt context. Session-scratch, never persisted.
   const canvasMirror = new CanvasMirror()
+  ctx.effect(() => {
+    const timer = setInterval(() => canvasMirror.sweep(), 60_000)
+    timer.unref()
+    return () => clearInterval(timer)
+  }, 'dsh-metaontic-image: canvas expiry')
   // Subscription image accounts: login flows, blob storage, refresh, and the
   // vendor wire calls. One instance per application; tokens stay host-side.
   const subscriptionManager = new SubscriptionManager(ctx)
@@ -264,7 +269,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       if (config.requestCachePrune === false) return
       const ttlDays = config.requestCacheTtlDays ?? 14
       const maxBytes = config.requestCacheMaxBytes ?? 256 * 1024 * 1024
-      const configured = config.requestCacheDir ?? ''
+      const configured = config.requestCacheDir?.trim() ?? ''
       const dir = configured.length > 0 ? configured : resolveRequestImageCacheDir()
       void pruneRequestImageCache({
         dir,

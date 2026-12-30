@@ -308,7 +308,29 @@ export function startCanvasSync(editor: Editor, onStatus: (status: CanvasSyncSta
   invalidate()
   stateTimer = setTimeout(() => { stateTimer = undefined; void pushState() }, STATE_DEBOUNCE_MS)
 
+  async function renew(): Promise<void> {
+    const sent = sequence
+    try {
+      const response = await fetch(CANVAS_STATE_ROUTE, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ heartbeat: true, clientInstance, sequence: sent }),
+        signal: AbortSignal.any([inFlight.signal, AbortSignal.timeout(15_000)]),
+      })
+      if (response.status === 409 && !disposed && sent === sequence && !globalThis.document?.hidden) {
+        await pushState(true)
+      }
+    } catch {
+      // Retry on the next tick after sleep or a network interruption.
+    }
+  }
+  const heartbeat = setInterval(() => { void renew() }, 60_000)
+  const resume = () => { if (document.visibilityState === 'visible') void renew() }
+  globalThis.document?.addEventListener('visibilitychange', resume)
+
   const stop = (): void => {
+    clearInterval(heartbeat)
+    globalThis.document?.removeEventListener('visibilitychange', resume)
     if (disposed) return
     disposed = true
     if (stateTimer !== undefined) clearTimeout(stateTimer)

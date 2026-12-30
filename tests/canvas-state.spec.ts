@@ -320,7 +320,7 @@ describe('canvas selection reference resolution', () => {
 
   it('enforces the byte budget on originals', async () => {
     const mirror = new CanvasMirror()
-    mirror.apply(selectionPush(['sha256:abc']), attachmentRef('sha256:sel'))
+    mirror.apply(selectionPush(['sha256:abc']), selImage())
     await expect(resolveCanvasSelectionReferences({
       mirror,
       attachments: { readImage: async ref => ({ ref, data: new Uint8Array(10) }) },
@@ -361,6 +361,19 @@ describe('canvas state route', () => {
       })
     })
   }
+
+  it('requests a fresh snapshot after expiry', async () => {
+    await start()
+    mirror.apply(validPush({ sequence: 1 }), selImage())
+    const heartbeat = () => fetch(serverUrl, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ heartbeat: true, clientInstance: 'editor-1', sequence: 1 }),
+    })
+    expect((await heartbeat()).status).toBe(204)
+    mirror.sweep(Date.now() + 300_001)
+    expect((await heartbeat()).status).toBe(409)
+    expect(mirror.latestSelectionImage()).toBeUndefined()
+  })
 
   it('accepts a push with a screenshot into memory without persisting anything', async () => {
     await start()
@@ -425,4 +438,24 @@ describe('canvas state route', () => {
     expect(huge.status).toBe(400)
     expect(mirror.latest()?.selectionImage).toBeUndefined()
   })
+})
+
+it('expires abandoned screenshots while renewals preserve active canvas order', () => {
+  vi.useFakeTimers()
+  try {
+    const mirror = new CanvasMirror()
+    mirror.apply(validPush({ sequence: 1 }), selImage(1))
+    mirror.apply(validPush({ clientInstance: 'second', sequence: 1 }), selImage(2))
+    vi.advanceTimersByTime(240_000)
+    expect(mirror.renew('editor-1', 0)).toBe(false)
+    expect(mirror.renew('editor-1', 1)).toBe(true)
+    expect(mirror.latest()?.clientInstance).toBe('second')
+    vi.advanceTimersByTime(60_000)
+    expect(mirror.latestSelectionImage()).toEqual(selImage(1))
+    vi.advanceTimersByTime(240_000)
+    expect(mirror.connected()).toBe(false)
+    expect(mirror.renew('editor-1', 1)).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
 })
